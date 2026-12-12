@@ -1,13 +1,7 @@
 {
-  "tooltip.idle": "Omamp — Click to open",
-  "nothingPlaying": "Nothing playing",
-  "notRunning": "Omamp is not running",
+  "tooltip.idle": "Omamp — click for visualizer & launcher, right-click next visualizer",
   "openPlayer": "Open Omamp",
   "launchPlayer": "Launch Omamp",
-  "play": "Play",
-  "pause": "Pause",
-  "previous": "Previous",
-  "next": "Next",
   "visualizer": "Visualizer",
   "auto": "Auto"
 }

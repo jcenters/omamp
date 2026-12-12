@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "id": "josh.omamp",
   "name": "Omamp",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "josh",
-  "description": "Now playing and playback controls for Omamp",
+  "description": "Launch Omamp and switch its dot-matrix visualizer from the bar",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },
   "barWidget": {
     "displayName": "Omamp",
-    "description": "Now playing and playback controls for Omamp",
+    "description": "Launch Omamp and switch its dot-matrix visualizer",
     "category": "Media",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "centerBegin"
   }
 }

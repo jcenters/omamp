@@ -39,9 +39,9 @@
   - Responsive layout that scales down cleanly to narrow/short Hyprland tiles
   - Theme-reactive **Accent Paper** dot-matrix icon template (`share/omamp.svg.tpl`)
   - Native **MPRIS2 D-Bus** (`org.mpris.MediaPlayer2.omamp`)
-- **Omarchy Bar Plugin (`plugin/`):**
-  - Event-driven Quickshell bar widget backed by MPRIS (zero polling)
-  - Shows now-playing track/artist in the bar, right-click play/pause, scroll skip, and left-click `PopupCard` with playback controls plus **unfocused 1-click visualizer switching & Auto-cycle**
+- **Omarchy Integration:**
+  - Publishes MPRIS, so Omarchy's built-in `omarchy.media` bar widget, OSD, and media keys work out of the box
+  - Optional **`josh.omamp` bar widget (`plugin/`)**: a compact icon that launches Omamp and switches its dot-matrix visualizer while unfocused (click for the picker, right-click next, scroll to cycle, middle-click to open)
 
 ## Keyboard Shortcuts (`cliamp`-compatible)
 
@@ -90,13 +90,27 @@ omamp raise                    # Focus the Omamp window
 cmake --install build --prefix ~/.local
 ```
 
-Install the Omarchy bar plugin and themed Accent Paper icon:
+Show now-playing in the bar with Omarchy's built-in widget, and optionally add the Omamp visualizer remote:
 
 ```bash
+omarchy plugin enable omarchy.media
+omarchy bar move omarchy.media --section centerBegin --index 0
+
 mkdir -p ~/.config/omarchy/plugins/josh.omamp
 cp -r plugin/* ~/.config/omarchy/plugins/josh.omamp/
 omarchy bar put josh.omamp --section right
+```
 
+Switch visualizers from anywhere with Hyprland bindings (`~/.config/hypr/bindings.lua`):
+
+```lua
+o.bind("SUPER + ALT + V", "Omamp next visualizer", "omamp visualizer next")
+o.bind("SUPER + ALT + SHIFT + V", "Omamp previous visualizer", "omamp visualizer prev")
+```
+
+Install the themed Accent Paper icon:
+
+```bash
 cp share/omamp.svg.tpl ~/.config/omarchy/icons/accent-paper/omamp.svg.tpl
 rm -f ~/.local/share/icons/hicolor/scalable/apps/omamp.svg
 omarchy icons set accent-paper
