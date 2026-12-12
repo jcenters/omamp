@@ -2330,6 +2330,8 @@ ApplicationWindow {
         id: helpPopup
         objectName: "help"
         anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 48, 960)
+        height: Math.min(win.height - 48, helpContent.implicitHeight + padding * 2)
         modal: true
         focus: true
         padding: 24
@@ -2340,44 +2342,141 @@ ApplicationWindow {
             radius: theme.radius
         }
 
-        ColumnLayout {
-            spacing: 8
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+        readonly property var sections: ({
+            playback: { title: qsTr("Playback"), rows: [
+                { keys: "Space", action: qsTr("Play or pause") },
+                { keys: "s", action: qsTr("Stop") },
+                { keys: "> or .", action: qsTr("Next track") },
+                { keys: "< or ,", action: qsTr("Previous track") },
+                { keys: "← →", action: qsTr("Seek 5 seconds") },
+                { keys: "Shift+← →", action: qsTr("Seek 30 seconds") },
+                { keys: "+  -", action: qsTr("Volume up or down") },
+                { keys: "m", action: qsTr("Mute") },
+                { keys: "z", action: qsTr("Shuffle") },
+                { keys: "r", action: qsTr("Repeat: off, all, or one") }
+            ] },
+            browse: { title: qsTr("Browse"), rows: [
+                { keys: "j k  or  ↑ ↓", action: qsTr("Move the selection") },
+                { keys: "g  G", action: qsTr("Jump to the top or bottom") },
+                { keys: "PgUp  PgDn", action: qsTr("Move a page") },
+                { keys: "Enter", action: qsTr("Play the selected track") },
+                { keys: "/  or  Ctrl+F", action: qsTr("Filter, or search the service") },
+                { keys: "Esc", action: qsTr("Go back or clear the search") },
+                { keys: "b", action: qsTr("Back to All Music") },
+                { keys: "Shift+L P J Y S C N", action: qsTr("Switch source: Local, Plex, Jellyfin, YouTube Music, Spotify, SoundCloud, Navidrome") }
+            ] },
+            library: { title: qsTr("Library"), rows: [
+                { keys: "a", action: qsTr("Add to the queue") },
+                { keys: "Shift+A", action: qsTr("Open the queue") },
+                { keys: "w", action: qsTr("Add to a playlist") },
+                { keys: "x", action: qsTr("Remove from the playlist") },
+                { keys: "o", action: qsTr("Add a music folder") },
+                { keys: "e  Alt+E", action: qsTr("Next or previous equalizer preset") },
+                { keys: "y", action: qsTr("Show or hide lyrics") }
+            ] },
+            visualizer: { title: qsTr("Visualizer"), rows: [
+                { keys: "v", action: qsTr("Next visualizer") },
+                { keys: "Shift+V", action: qsTr("Full-screen visualizer") },
+                { keys: "1 – 8", action: qsTr("Pick a visualizer while full screen") },
+                { keys: "Alt+V", action: qsTr("Cycle visualizers automatically") },
+                { keys: "Super+Alt+V", action: qsTr("Next visualizer from any window (Hyprland binding)") },
+                { keys: "Super+Alt+Shift+V", action: qsTr("Previous visualizer from any window (Hyprland binding)") }
+            ] },
+            window: { title: qsTr("Window"), rows: [
+                { keys: "Ctrl+B", action: qsTr("Show or hide the side panel") },
+                { keys: "Ctrl+M", action: qsTr("Mini mode") },
+                { keys: "?  Ctrl+K  F1", action: qsTr("Show or hide this list") },
+                { keys: "q  Ctrl+Q", action: qsTr("Quit") }
+            ] }
+        })
+
+        // One section: a small heading, then one row per shortcut.
+        component HelpSection: ColumnLayout {
+            property var section
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
+            spacing: 4
 
             Label {
-                text: qsTr("Keyboard shortcuts")
-                font.pixelSize: 15
+                text: section.title
+                font.pixelSize: 11
                 font.bold: true
-                Layout.bottomMargin: 4
+                font.letterSpacing: 1.0
+                color: theme.colors.muted || theme.foreground
+                Layout.bottomMargin: 2
             }
 
             Repeater {
-                model: [
-                    { keys: "Space / s", action: qsTr("Play, pause, or stop") },
-                    { keys: "> . / < ,", action: qsTr("Next or previous track") },
-                    { keys: "← → / Shift+← →", action: qsTr("Seek 5s or 30s") },
-                    { keys: "+ / - / m", action: qsTr("Volume up, down, or mute") },
-                    { keys: "z / r", action: qsTr("Toggle shuffle or repeat") },
-                    { keys: "j k / g G / Enter", action: qsTr("Navigate tracks and play") },
-                    { keys: "/ / Ctrl+F", action: qsTr("Filter or search service") },
-                    { keys: "a / Shift+A / w", action: qsTr("Queue, open Queue, or add to playlist") },
-                    { keys: "e / y / v / Shift+V", action: qsTr("EQ preset, Lyrics, Visualizer, or Fullscreen") },
-                    { keys: "Shift+L P J Y S C N", action: qsTr("Switch source (Local, Plex, Jellyfin, YTM...)") },
-                    { keys: "Ctrl+B / Ctrl+M / o", action: qsTr("Side panel, Mini mode, or Add folder") },
-                    { keys: "? / Ctrl+K / q", action: qsTr("Shortcuts overlay or quit") }
-                ]
+                model: section.rows
                 delegate: RowLayout {
                     required property var modelData
-                    spacing: 24
+                    Layout.fillWidth: true
+                    spacing: 14
 
                     Label {
-                        Layout.preferredWidth: 148
+                        Layout.preferredWidth: 144
+                        Layout.alignment: Qt.AlignTop
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true
+                        wrapMode: Text.WordWrap
                     }
-                    Label { text: modelData.action }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        text: modelData.action
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+
+        Flickable {
+            anchors.fill: parent
+            clip: true
+            contentWidth: width
+            contentHeight: helpContent.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: helpContent
+                width: parent.width
+                spacing: 16
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+
+                Label {
+                    text: qsTr("Keyboard shortcuts")
+                    font.pixelSize: 16
+                    font.bold: true
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: helpPopup.width >= 700 ? 2 : 1
+                    columnSpacing: 40
+                    rowSpacing: 18
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 18
+                        HelpSection { section: helpPopup.sections.playback }
+                        HelpSection { section: helpPopup.sections.library }
+                        HelpSection { section: helpPopup.sections.window }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 18
+                        HelpSection { section: helpPopup.sections.browse }
+                        HelpSection { section: helpPopup.sections.visualizer }
+                    }
                 }
             }
         }

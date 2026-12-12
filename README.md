@@ -4,7 +4,7 @@
 
 ![Omamp Dot-Matrix Idle Visualizer](docs/visualizer.png)
 
-**Omamp** is an Omarchy-native, Electron-free multi-service desktop music player inspired by [Soranix](https://github.com/mixooo/Soranix) and [`cliamp`](https://github.com/bjarneo/cliamp), built with a **Rust core** (`omamp-core`) and a **Qt Quick (QML)** desktop UI plus an **Omarchy shell menu bar plugin**.
+**Omamp** is an Omarchy-native, Electron-free multi-service desktop music player inspired by [Soranix](https://github.com/mixooo/Soranix) and [`cliamp`](https://github.com/bjarneo/cliamp), built with a **Rust core** (`omamp-core`) and a **Qt Quick (QML)** desktop UI.
 
 ## Features
 
@@ -13,7 +13,7 @@
   - Pure-Rust DSP: 10-band biquad peaking equalizer (32 Hz–16 kHz, preamp, 8 presets) + 32-band logarithmic FFT spectrum analyzer + stereo VU
   - SQLite persistence (`~/.local/share/omamp/omamp.db`) for local library index, service configs, EQ settings, and cross-service mixed playlists
   - Synced lyrics via local `.lrc` sidecars and [LRCLIB](https://lrclib.net)
-  - Unix domain socket IPC (`$XDG_RUNTIME_DIR/omamp.sock`) for headless CLI, global keybinds, and Omarchy bar control
+  - Unix domain socket IPC (`$XDG_RUNTIME_DIR/omamp.sock`) for the headless CLI and global keybinds
   - All 7 music sources wired:
     - **Local files** (`lofty` metadata, embedded + folder cover art, `.lrc` lyrics, native `xdg-desktop-portal` folder picker)
     - **YouTube Music** (automatic `cliamp`-style browser + keyring session cookies, lazy-loaded personal playlists, parallel **Songs / Artists / Albums** search & artist/album drill-down, dual warm `yt-dlp` stream workers with background prefetching)
@@ -41,7 +41,7 @@
   - Native **MPRIS2 D-Bus** (`org.mpris.MediaPlayer2.omamp`)
 - **Omarchy Integration:**
   - Publishes MPRIS, so Omarchy's built-in `omarchy.media` bar widget, OSD, and media keys work out of the box
-  - Optional **`josh.omamp` bar widget (`plugin/`)**: a compact icon that launches Omamp and switches its dot-matrix visualizer while unfocused (click for the picker, right-click next, scroll to cycle, middle-click to open)
+  - `omamp visualizer` CLI plus optional Hyprland bindings to switch visualizers from any window
 
 ## Keyboard Shortcuts (`cliamp`-compatible)
 
@@ -59,6 +59,7 @@
 | `e` / `Alt+E` | Cycle EQ presets (forward / backward) |
 | `y` | Toggle synced Lyrics |
 | `v` / `Shift+V` / `Alt+V` | Cycle visualizer, pin full-screen idle display, or toggle auto-cycle |
+| `Super+Alt+V` / `Super+Alt+Shift+V` | Next / previous visualizer from any window (Hyprland bindings, see below) |
 | `1`–`8` | Jump directly to a visualizer mode (while in idle display) |
 | `Shift+L` `P` `J` `Y` `S` `C` `N` | Switch source (Local, Plex, Jellyfin, YouTube Music, Spotify, SoundCloud, Navidrome) |
 | `b` / `Esc` | Back to All Music / exit idle display / back from artist or album / clear search |
@@ -90,15 +91,11 @@ omamp raise                    # Focus the Omamp window
 cmake --install build --prefix ~/.local
 ```
 
-Show now-playing in the bar with Omarchy's built-in widget, and optionally add the Omamp visualizer remote:
+Show now-playing in the bar with Omarchy's built-in widget:
 
 ```bash
 omarchy plugin enable omarchy.media
 omarchy bar move omarchy.media --section centerBegin --index 0
-
-mkdir -p ~/.config/omarchy/plugins/josh.omamp
-cp -r plugin/* ~/.config/omarchy/plugins/josh.omamp/
-omarchy bar put josh.omamp --section right
 ```
 
 Switch visualizers from anywhere with Hyprland bindings (`~/.config/hypr/bindings.lua`):
