@@ -484,7 +484,34 @@ void Backend::deletePlaylist(const QString &id) {
 
 void Backend::openPlaylist(const QString &id) {
     m_activePlaylistId = id;
-    reloadLibrary();
+    // Check if this is a remote playlist with no cached tracks yet; if so, fetch off the GUI thread.
+    bool needsRemoteFetch = false;
+    for (const QVariant &v : m_playlists) {
+        const QVariantMap pm = v.toMap();
+        if (pm.value(QStringLiteral("id")).toString() == id) {
+            if (!pm.value(QStringLiteral("remote_id")).toString().isEmpty()
+                && pm.value(QStringLiteral("track_count")).toInt() == 0) {
+                needsRemoteFetch = true;
+            }
+            break;
+        }
+    }
+    if (!needsRemoteFetch) {
+        reloadLibrary();
+        return;
+    }
+    m_tracks.clear();
+    emit libraryChanged();
+    runAsync({{QStringLiteral("op"), QStringLiteral("playlist_tracks")}, {QStringLiteral("id"), id}},
+             [this, id](const QJsonObject &res) {
+                 if (m_activePlaylistId != id)
+                     return;
+                 if (res.value(QStringLiteral("ok")).toBool()) {
+                     m_tracks = res.value(QStringLiteral("data")).toObject().value(QStringLiteral("tracks")).toArray().toVariantList();
+                     reloadPlaylists();
+                     emit libraryChanged();
+                 }
+             });
 }
 
 void Backend::addTrackToPlaylist(const QString &playlistId, const QVariantMap &track) {

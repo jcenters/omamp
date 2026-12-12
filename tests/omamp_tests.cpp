@@ -367,10 +367,9 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
 
         // Play button uses readable accentForeground.
-        auto *playBtn = item(window->contentItem(), "playButton");
-        QVERIFY(playBtn);
-        QCOMPARE(playBtn->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+        auto *playGlyph = item(window->contentItem(), "playGlyph");
+        QVERIFY(playGlyph);
+        QCOMPARE(playGlyph->property("color").value<QColor>(), theme.accentForeground());
 
         // Keyboard shortcuts: E switches to EQ tab, M toggles mute, S toggles shuffle, ? opens help.
         QTest::keyClick(window, Qt::Key_E);

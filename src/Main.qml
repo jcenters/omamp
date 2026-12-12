@@ -50,6 +50,15 @@ ApplicationWindow {
         return qsTr("All Music")
     }
 
+    function isRealCodec(fmt) {
+        if (!fmt) return false
+        const f = String(fmt).toUpperCase()
+        return f !== "YTM" && f !== "SPOTIFY" && f !== "STREAM" && f !== "AUDIO"
+    }
+
+    function showServiceColumn() {
+        return backend.activeService === "all" || backend.activePlaylistId !== ""
+    }
     function activeServiceObject() {
         for (let i = 0; i < backend.services.length; ++i) {
             if (backend.services[i].service === backend.activeService)
@@ -234,10 +243,10 @@ ApplicationWindow {
 
                                         HoverHandler { id: cfgHover }
 
-                                        Label {
+                                        IconGlyph {
                                             anchors.centerIn: parent
-                                            text: modelData.connected ? "⚙" : "+"
-                                            font.pixelSize: 13
+                                            name: modelData.connected ? "settings" : "plus"
+                                            size: 13
                                             color: theme.colors.dark_foreground || theme.foreground
                                         }
 
@@ -287,10 +296,10 @@ ApplicationWindow {
 
                                 HoverHandler { id: plAddHover }
 
-                                Label {
+                                IconGlyph {
                                     anchors.centerIn: parent
-                                    text: "+"
-                                    font.pixelSize: 14
+                                    name: "plus"
+                                    size: 14
                                     color: theme.colors.dark_foreground || theme.foreground
                                 }
 
@@ -309,6 +318,40 @@ ApplicationWindow {
                             clip: true
                             model: backend.playlists
                             spacing: 2
+                            boundsBehavior: Flickable.StopAtBounds
+                            pixelAligned: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            property real scrollVelocity: 0
+                            function clampY(y) {
+                                const maxY = Math.max(0, contentHeight - height)
+                                return Math.max(0, Math.min(maxY, y))
+                            }
+                            FrameAnimation {
+                                running: Math.abs(playlistList.scrollVelocity) > 10
+                                onTriggered: {
+                                    const dt = Math.min(0.05, frameTime)
+                                    const nextY = playlistList.contentY - playlistList.scrollVelocity * dt
+                                    const clamped = playlistList.clampY(nextY)
+                                    playlistList.contentY = clamped
+                                    if (clamped !== nextY) playlistList.scrollVelocity = 0
+                                    else playlistList.scrollVelocity *= Math.pow(0.86, dt * 60)
+                                }
+                            }
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    if (event.pixelDelta.y !== 0) {
+                                        const step = event.pixelDelta.y * 1.6
+                                        playlistList.contentY = playlistList.clampY(playlistList.contentY - step)
+                                        playlistList.scrollVelocity = Math.max(-3500, Math.min(3500, step * 24))
+                                    } else if (event.angleDelta.y !== 0) {
+                                        const boost = event.angleDelta.y * 10
+                                        playlistList.scrollVelocity = Math.max(-4500, Math.min(4500, playlistList.scrollVelocity * 0.55 + boost))
+                                    }
+                                    event.accepted = true
+                                }
+                            }
 
                             delegate: Rectangle {
                                 required property var modelData
@@ -332,6 +375,7 @@ ApplicationWindow {
                                     }
 
                                     Label {
+                                        visible: modelData.track_count > 0
                                         text: String(modelData.track_count)
                                         font.pixelSize: 11
                                         color: theme.colors.muted || theme.foreground
@@ -466,6 +510,14 @@ ApplicationWindow {
                         color: theme.colors.selection
                     }
 
+                    // Slim indeterminate activity bar while searching, syncing, or loading a playlist
+                    ProgressBar {
+                        visible: backend.busy
+                        Layout.fillWidth: true
+                        implicitHeight: 3
+                        indeterminate: true
+                    }
+
                     // Visible error banner whenever a connection or playback error occurs
                     Rectangle {
                         visible: backend.lastError !== ""
@@ -512,18 +564,47 @@ ApplicationWindow {
                             clip: true
                             model: backend.tracks
                             spacing: 2
-                            boundsBehavior: Flickable.DragOverBounds
-                            flickDeceleration: 1400
-                            maximumFlickVelocity: 5000
+                            boundsBehavior: Flickable.StopAtBounds
                             pixelAligned: true
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                            // Smooth kinetic wheel/touchpad inertia so scrolling through long lists glides naturally.
+                            property real scrollVelocity: 0
+
+                            function clampY(y) {
+                                const maxY = Math.max(0, contentHeight - height)
+                                return Math.max(0, Math.min(maxY, y))
+                            }
+
+                            // 60fps inertial glide that runs ONLY while momentum is active (0 CPU idle).
+                            FrameAnimation {
+                                running: Math.abs(trackList.scrollVelocity) > 10
+                                onTriggered: {
+                                    const dt = Math.min(0.05, frameTime)
+                                    const nextY = trackList.contentY - trackList.scrollVelocity * dt
+                                    const clamped = trackList.clampY(nextY)
+                                    trackList.contentY = clamped
+                                    if (clamped !== nextY) {
+                                        trackList.scrollVelocity = 0
+                                    } else {
+                                        trackList.scrollVelocity *= Math.pow(0.86, dt * 60)
+                                    }
+                                }
+                            }
+
                             WheelHandler {
                                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 onWheel: function(event) {
-                                    const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y * 4.0 : event.angleDelta.y * 2.2
-                                    trackList.flick(0, dy * 6.0)
+                                    if (event.pixelDelta.y !== 0) {
+                                        // Smooth 1:1 touchpad response + natural glide inertia
+                                        const step = event.pixelDelta.y * 1.8
+                                        trackList.contentY = trackList.clampY(trackList.contentY - step)
+                                        trackList.scrollVelocity = Math.max(-4500, Math.min(4500, step * 28))
+                                    } else if (event.angleDelta.y !== 0) {
+                                        // Crisp mouse wheel acceleration with momentum
+                                        const boost = event.angleDelta.y * 12
+                                        trackList.scrollVelocity = Math.max(-5500, Math.min(5500, trackList.scrollVelocity * 0.55 + boost))
+                                    }
+                                    event.accepted = true
                                 }
                             }
 
@@ -546,12 +627,28 @@ ApplicationWindow {
                                     anchors.rightMargin: 10
                                     spacing: 10
 
-                                    Label {
+                                    // Track number or crisp 3-bar active indicator (never a play arrow that looks clickable)
+                                    Item {
                                         Layout.preferredWidth: 26
-                                        horizontalAlignment: Text.AlignRight
-                                        font.pixelSize: 12
-                                        color: isCurrent ? theme.accent : (theme.colors.muted || theme.foreground)
-                                        text: isCurrent && backend.playing ? "▶" : String(index + 1)
+                                        Layout.preferredHeight: 20
+
+                                        IconGlyph {
+                                            anchors.centerIn: parent
+                                            visible: isCurrent
+                                            name: backend.playing ? "playing-bars" : "paused-bars"
+                                            size: 14
+                                            color: backend.playing ? theme.accent : (theme.colors.muted || theme.foreground)
+                                        }
+
+                                        Label {
+                                            anchors.fill: parent
+                                            visible: !isCurrent
+                                            horizontalAlignment: Text.AlignRight
+                                            verticalAlignment: Text.AlignVCenter
+                                            font.pixelSize: 12
+                                            color: theme.colors.muted || theme.foreground
+                                            text: String(index + 1)
+                                        }
                                     }
 
                                     ColumnLayout {
@@ -575,27 +672,37 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // Service pill badge
-                                    Rectangle {
-                                        implicitWidth: svcText.implicitWidth + 12
-                                        implicitHeight: 20
-                                        radius: Math.min(4, theme.radius)
-                                        color: "transparent"
-                                        border.color: win.serviceColor(modelData.service)
-                                        border.width: 1
+                                    // Service pill badge ONLY shown in All Music / mixed playlists (fixed column width so rows align)
+                                    Item {
+                                        visible: win.showServiceColumn()
+                                        Layout.preferredWidth: 96
+                                        Layout.preferredHeight: 20
 
-                                        Label {
-                                            id: svcText
-                                            anchors.centerIn: parent
-                                            text: win.serviceLabel(modelData.service)
-                                            font.pixelSize: 10
-                                            color: win.serviceColor(modelData.service)
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.right: parent.right
+                                            width: svcText.implicitWidth + 12
+                                            height: 20
+                                            radius: Math.min(4, theme.radius)
+                                            color: "transparent"
+                                            border.color: win.serviceColor(modelData.service)
+                                            border.width: 1
+
+                                            Label {
+                                                id: svcText
+                                                anchors.centerIn: parent
+                                                text: win.serviceLabel(modelData.service)
+                                                font.pixelSize: 10
+                                                color: win.serviceColor(modelData.service)
+                                            }
                                         }
                                     }
 
+                                    // Real audio codecs only (FLAC, MP3, AAC, OPUS); keep fixed column width in mixed views
                                     Label {
-                                        visible: (modelData.format || "") !== ""
-                                        Layout.preferredWidth: 46
+                                        visible: backend.activeService !== "ytm" && backend.activeService !== "soundcloud"
+                                        opacity: win.isRealCodec(modelData.format) ? 1.0 : 0.0
+                                        Layout.preferredWidth: 40
                                         horizontalAlignment: Text.AlignRight
                                         font.pixelSize: 10
                                         color: theme.colors.muted || theme.foreground
@@ -610,35 +717,42 @@ ApplicationWindow {
                                         text: backend.formatDuration(Number(modelData.duration_ms || 0))
                                     }
 
-                                    Button {
-                                        visible: rowHover.hovered || isCurrent
-                                        text: "+Q"
-                                        flat: true
-                                        implicitWidth: 34
-                                        implicitHeight: 28
-                                        padding: 0
-                                        Material.roundedScale: theme.radius
-                                        onClicked: backend.enqueueTrack(modelData)
-                                    }
+                                    // Fixed-width action slot so hovering NEVER shifts any columns!
+                                    RowLayout {
+                                        Layout.preferredWidth: 72
+                                        spacing: 4
+                                        opacity: (rowHover.hovered || isCurrent) ? 1.0 : 0.0
 
-                                    Button {
-                                        visible: rowHover.hovered || isCurrent
-                                        text: "+P"
-                                        flat: true
-                                        implicitWidth: 34
-                                        implicitHeight: 28
-                                        padding: 0
-                                        Material.roundedScale: theme.radius
-                                        onClicked: {
-                                            win.pendingTrackForPlaylist = modelData
-                                            addToPlaylistPopup.open()
+                                        Button {
+                                            text: "+Q"
+                                            flat: true
+                                            enabled: rowHover.hovered || isCurrent
+                                            implicitWidth: 34
+                                            implicitHeight: 28
+                                            padding: 0
+                                            Material.roundedScale: theme.radius
+                                            onClicked: backend.enqueueTrack(modelData)
+                                        }
+
+                                        Button {
+                                            text: "+P"
+                                            flat: true
+                                            enabled: rowHover.hovered || isCurrent
+                                            implicitWidth: 34
+                                            implicitHeight: 28
+                                            padding: 0
+                                            Material.roundedScale: theme.radius
+                                            onClicked: {
+                                                win.pendingTrackForPlaylist = modelData
+                                                addToPlaylistPopup.open()
+                                            }
                                         }
                                     }
                                 }
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    anchors.rightMargin: 76
+                                    anchors.rightMargin: 82
                                     cursorShape: Qt.PointingHandCursor
                                     onDoubleClicked: backend.playTrackIndex(index)
                                     onClicked: trackList.currentIndex = index
@@ -646,12 +760,16 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty state (never a blank void)
+                        // Empty state (handles search misses distinctly from empty servers)
                         ColumnLayout {
                             anchors.centerIn: parent
-                            visible: trackList.count === 0
+                            visible: trackList.count === 0 && !backend.busy
                             spacing: 12
                             width: Math.min(parent.width - 48, 380)
+
+                            readonly property bool hasSearch: backend.searchQuery.trim() !== ""
+                            readonly property var activeSvcObj: win.activeServiceObject()
+                            readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
 
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
@@ -660,7 +778,9 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 16
                                 font.bold: true
-                                text: backend.activePlaylistId !== ""
+                                text: parent.hasSearch
+                                      ? qsTr("No results for \"%1\"").arg(backend.searchQuery.trim())
+                                      : backend.activePlaylistId !== ""
                                       ? qsTr("This playlist is empty")
                                       : qsTr("No tracks in %1").arg(win.serviceLabel(backend.activeService))
                             }
@@ -672,13 +792,13 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 12
                                 color: theme.colors.dark_foreground || theme.foreground
-                                readonly property var activeSvcObj: win.activeServiceObject()
-                                readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
-                                text: backend.activePlaylistId !== ""
+                                text: parent.hasSearch
+                                      ? qsTr("Try a different search term or press Enter to search the remote service.")
+                                      : backend.activePlaylistId !== ""
                                       ? qsTr("Add tracks from any service using +P to build a mixed playlist.")
                                       : (backend.activeService === "ytm" || backend.activeService === "soundcloud")
-                                      ? qsTr("Type a song or artist in the search bar above and press Enter.")
-                                      : (activeSvcConnected && backend.activeService !== "local")
+                                      ? qsTr("Type a song or artist in the search bar above and press Enter, or pick a playlist from the sidebar.")
+                                      : (parent.activeSvcConnected && backend.activeService !== "local")
                                       ? qsTr("Connected — no audio tracks were found on this server.")
                                       : qsTr("Connect Jellyfin, Plex, Navidrome, Spotify, YouTube Music, SoundCloud, or add a local music folder.")
                             }
@@ -686,18 +806,23 @@ ApplicationWindow {
                             Button {
                                 id: emptyActionBtn
                                 Layout.alignment: Qt.AlignHCenter
-                                readonly property var activeSvcObj: win.activeServiceObject()
-                                readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
-                                visible: backend.activePlaylistId === ""
-                                         && !(activeSvcConnected && backend.activeService !== "local")
-                                text: backend.activeService === "all" || backend.activeService === "local"
+                                visible: parent.hasSearch || (backend.activePlaylistId === ""
+                                         && !(parent.activeSvcConnected && backend.activeService !== "local"))
+                                text: parent.hasSearch
+                                      ? qsTr("Clear search")
+                                      : (backend.activeService === "all" || backend.activeService === "local")
                                       ? qsTr("Add music folder")
                                       : qsTr("Connect %1").arg(win.serviceLabel(backend.activeService))
                                 highlighted: true
                                 Material.roundedScale: theme.radius
                                 onClicked: {
-                                    const target = backend.activeService === "all" ? "local" : backend.activeService
-                                    serviceDialog.openFor(target, win.serviceLabel(target))
+                                    if (parent.hasSearch) {
+                                        searchField.text = ""
+                                        backend.setSearchQuery("")
+                                    } else {
+                                        const target = backend.activeService === "all" ? "local" : backend.activeService
+                                        serviceDialog.openFor(target, win.serviceLabel(target))
+                                    }
                                 }
                                 contentItem: Label {
                                     text: emptyActionBtn.text
@@ -801,15 +926,18 @@ ApplicationWindow {
                                             anchors.fill: parent
                                             source: backend.trackArtUrl
                                             fillMode: Image.PreserveAspectCrop
+                                            smooth: true
+                                            mipmap: true
+                                            sourceSize: Qt.size(512, 512)
                                             asynchronous: true
                                             visible: status === Image.Ready
                                         }
 
-                                        Label {
+                                        IconGlyph {
                                             anchors.centerIn: parent
                                             visible: coverImg.status !== Image.Ready
-                                            text: "♪"
-                                            font.pixelSize: 56
+                                            name: "music"
+                                            size: 48
                                             color: theme.colors.muted || theme.foreground
                                         }
                                     }
@@ -1001,13 +1129,20 @@ ApplicationWindow {
                                                 }
 
                                                 Button {
-                                                    text: "×"
                                                     flat: true
                                                     implicitWidth: 26
                                                     implicitHeight: 26
                                                     padding: 0
                                                     Material.roundedScale: theme.radius
                                                     onClicked: backend.removeQueueIndex(index)
+                                                    contentItem: Item {
+                                                        IconGlyph {
+                                                            anchors.centerIn: parent
+                                                            name: "close"
+                                                            size: 12
+                                                            color: theme.colors.muted || theme.foreground
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -1079,12 +1214,17 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     source: backend.trackArtUrl
                                     fillMode: Image.PreserveAspectCrop
+                                    smooth: true
+                                    mipmap: true
+                                    sourceSize: Qt.size(96, 96)
+                                    asynchronous: true
                                     visible: status === Image.Ready
                                 }
-                                Label {
+                                IconGlyph {
                                     anchors.centerIn: parent
                                     visible: miniArt.status !== Image.Ready
-                                    text: "♪"
+                                    name: "music"
+                                    size: 18
                                     color: theme.colors.muted || theme.foreground
                                 }
                             }
@@ -1110,84 +1250,101 @@ ApplicationWindow {
                             }
                         }
 
-                        // Transport controls (keep L-to-R media button order in RTL too)
+                        // Transport controls (crisp vector icons, never system emojis; L-to-R in RTL too)
                         RowLayout {
                             Layout.alignment: Qt.AlignHCenter
-                            spacing: 4
+                            spacing: 6
                             LayoutMirroring.enabled: false
                             LayoutMirroring.childrenInherit: true
 
                             Button {
                                 visible: !win.miniMode
-                                text: "⇄"
                                 flat: true
                                 implicitWidth: 34
                                 implicitHeight: 34
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.toggleShuffle()
-                                contentItem: Label {
-                                    text: "⇄"
-                                    color: backend.shuffle ? theme.accent : (theme.colors.muted || theme.foreground)
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: "shuffle"
+                                        size: 15
+                                        color: backend.shuffle ? theme.accent : (theme.colors.muted || theme.foreground)
+                                    }
                                 }
                             }
 
                             Button {
-                                text: "⏮"
                                 flat: true
                                 implicitWidth: 36
                                 implicitHeight: 36
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.prevTrack()
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: "prev"
+                                        size: 16
+                                        color: theme.foreground
+                                    }
+                                }
                             }
 
                             Button {
                                 id: playButton
                                 objectName: "playButton"
-                                text: backend.playing ? "⏸" : "▶"
                                 highlighted: true
-                                implicitWidth: 42
+                                implicitWidth: 44
                                 implicitHeight: 36
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.togglePlay()
-                                contentItem: Label {
-                                    text: playButton.text
-                                    font.pixelSize: 16
-                                    color: theme.accentForeground
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
+                                contentItem: Item {
+                                    IconGlyph {
+                                        objectName: "playGlyph"
+                                        anchors.centerIn: parent
+                                        name: backend.playing ? "pause" : "play"
+                                        size: 16
+                                        color: theme.accentForeground
+                                    }
                                 }
                             }
 
                             Button {
-                                text: "⏭"
                                 flat: true
                                 implicitWidth: 36
                                 implicitHeight: 36
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.nextTrack()
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: "next"
+                                        size: 16
+                                        color: theme.foreground
+                                    }
+                                }
                             }
 
                             Button {
                                 visible: !win.miniMode
-                                text: backend.repeatMode === "one" ? "↻1" : "↻"
                                 flat: true
                                 implicitWidth: 34
                                 implicitHeight: 34
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.cycleRepeat()
-                                contentItem: Label {
-                                    text: backend.repeatMode === "one" ? "↻1" : "↻"
-                                    color: backend.repeatMode !== "off" ? theme.accent : (theme.colors.muted || theme.foreground)
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: backend.repeatMode === "one" ? "repeat-one" : "repeat"
+                                        size: 15
+                                        color: backend.repeatMode !== "off" ? theme.accent : (theme.colors.muted || theme.foreground)
+                                    }
                                 }
                             }
                         }
@@ -1199,13 +1356,20 @@ ApplicationWindow {
                             spacing: 6
 
                             Button {
-                                text: backend.muted || backend.volume <= 0.01 ? "✕" : "♪"
                                 flat: true
                                 implicitWidth: 30
                                 implicitHeight: 30
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.toggleMute()
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: backend.muted || backend.volume <= 0.01 ? "mute" : "volume"
+                                        size: 16
+                                        color: backend.muted ? theme.accent : theme.foreground
+                                    }
+                                }
                             }
 
                             Slider {
@@ -1219,13 +1383,20 @@ ApplicationWindow {
 
                             Button {
                                 objectName: "miniModeButton"
-                                text: win.miniMode ? "⤢" : "⤡"
                                 flat: true
                                 implicitWidth: 30
                                 implicitHeight: 30
                                 padding: 0
                                 Material.roundedScale: theme.radius
                                 onClicked: win.miniMode = !win.miniMode
+                                contentItem: Item {
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: win.miniMode ? "expand" : "mini"
+                                        size: 15
+                                        color: theme.foreground
+                                    }
+                                }
                             }
 
                             Button {

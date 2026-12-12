@@ -95,6 +95,8 @@ pub struct Playlist {
     pub track_count: usize,
     pub services: Vec<ServiceKind>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub remote_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

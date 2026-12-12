@@ -301,6 +301,13 @@ Dialog {
                 : qsTr("SoundCloud supports OAuth tokens, public client IDs, or public search via yt-dlp.")
         }
 
+        // Live progress bar while connecting so the dialog never appears frozen
+        ProgressBar {
+            visible: root.connecting
+            Layout.fillWidth: true
+            indeterminate: true
+        }
+
         // Action row
         RowLayout {
             Layout.fillWidth: true

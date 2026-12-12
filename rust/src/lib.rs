@@ -541,35 +541,30 @@ fn dispatch_op(
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50).unwrap_or_default(),
                 ServiceKind::YouTubeMusic => {
-                    let (tracks, ytm_lists) = services::ytm::fetch_library_and_playlists(&cfg)?;
+                    let headers = services::ytm::fetch_playlist_headers(&cfg)?;
                     let mut st = state.lock().unwrap();
-                    let existing: Vec<(String, String)> = st
-                        .db
-                        .list_playlists()
-                        .into_iter()
-                        .map(|p| (p.name, p.id))
-                        .collect();
-                    for (name, pl_tracks) in ytm_lists {
-                        let pl_name = format!("YTM: {name}");
-                        if let Some((_, old_id)) = existing.iter().find(|(n, _)| n == &pl_name) {
-                            let _ = st.db.delete_playlist(old_id);
-                        }
-                        if let Ok(pl) = st.db.create_playlist(&pl_name) {
-                            for t in &pl_tracks {
-                                let _ = st.db.add_track_to_playlist(&pl.id, t);
-                            }
-                        }
+                    let count = headers.len();
+                    for (title, browse_id) in headers {
+                        let remote_key = format!("ytm:{browse_id}");
+                        let _ = st.db.upsert_remote_playlist(&remote_key, &title);
                     }
-                    tracks
+                    st.status_message = if count > 0 {
+                        format!("Connected YouTube Music ({count} playlists — click any playlist to load)")
+                    } else {
+                        "YouTube Music ready — search any song above".to_string()
+                    };
+                    Vec::new()
                 }
                 ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
-            state
-                .lock()
-                .unwrap()
-                .db
-                .replace_service_tracks(service, &synced)?;
-            {
+            if !synced.is_empty() || service != ServiceKind::YouTubeMusic {
+                state
+                    .lock()
+                    .unwrap()
+                    .db
+                    .replace_service_tracks(service, &synced)?;
+            }
+            if service != ServiceKind::YouTubeMusic {
                 let mut st = state.lock().unwrap();
                 st.status_message = if synced.is_empty() && service == ServiceKind::Jellyfin {
                     format!(
@@ -577,8 +572,6 @@ fn dispatch_op(
                         service.display_name(),
                         cfg.username
                     )
-                } else if synced.is_empty() && service == ServiceKind::YouTubeMusic {
-                    "YouTube Music ready — search any song above".to_string()
                 } else {
                     format!(
                         "Connected {} ({} tracks)",
@@ -626,26 +619,14 @@ fn dispatch_op(
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 1000)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50)?,
                 ServiceKind::YouTubeMusic => {
-                    let (tracks, ytm_lists) = services::ytm::fetch_library_and_playlists(&cfg)?;
+                    let headers = services::ytm::fetch_playlist_headers(&cfg)?;
                     let mut st = state.lock().unwrap();
-                    let existing: Vec<(String, String)> = st
-                        .db
-                        .list_playlists()
-                        .into_iter()
-                        .map(|p| (p.name, p.id))
-                        .collect();
-                    for (name, pl_tracks) in ytm_lists {
-                        let pl_name = format!("YTM: {name}");
-                        if let Some((_, old_id)) = existing.iter().find(|(n, _)| n == &pl_name) {
-                            let _ = st.db.delete_playlist(old_id);
-                        }
-                        if let Ok(pl) = st.db.create_playlist(&pl_name) {
-                            for t in &pl_tracks {
-                                let _ = st.db.add_track_to_playlist(&pl.id, t);
-                            }
-                        }
+                    for (title, browse_id) in &headers {
+                        let remote_key = format!("ytm:{browse_id}");
+                        let _ = st.db.upsert_remote_playlist(&remote_key, title);
                     }
-                    tracks
+                    st.status_message = format!("Refreshed YouTube Music ({} playlists)", headers.len());
+                    return Ok(json!({ "synced": headers.len() }));
                 }
                 ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
@@ -711,8 +692,30 @@ fn dispatch_op(
         }
         "playlist_tracks" => {
             let id = req["id"].as_str().unwrap_or("");
-            let tracks = state.lock().unwrap().db.playlist_tracks(id);
-            Ok(json!({ "tracks": tracks }))
+            let force = req["force"].as_bool().unwrap_or(false);
+            let (cached, remote_id, ytm_cfg) = {
+                let st = state.lock().unwrap();
+                let cached = st.db.playlist_tracks(id);
+                let pl = st.db.get_playlist(id);
+                let remote = pl.map(|p| p.remote_id).unwrap_or_default();
+                let ytm_cfg = st.db.load_service_config(ServiceKind::YouTubeMusic);
+                (cached, remote, ytm_cfg)
+            };
+            if (!cached.is_empty() && !force) || remote_id.is_empty() {
+                return Ok(json!({ "tracks": cached }));
+            }
+            if let Some(browse_id) = remote_id.strip_prefix("ytm:") {
+                if let Some(cfg) = ytm_cfg {
+                    let fetched = services::ytm::fetch_playlist_tracks(&cfg, browse_id)?;
+                    state
+                        .lock()
+                        .unwrap()
+                        .db
+                        .replace_playlist_tracks(id, &fetched)?;
+                    return Ok(json!({ "tracks": fetched }));
+                }
+            }
+            Ok(json!({ "tracks": cached }))
         }
         "add_to_playlist" => {
             let pl_id = req["playlist_id"].as_str().unwrap_or("");

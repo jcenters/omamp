@@ -3,7 +3,8 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -13,6 +14,17 @@ use crate::model::{ServiceConfig, ServiceKind, Track};
 const YTM_ORIGIN: &str = "https://music.youtube.com";
 const YTM_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+struct CookieCache {
+    spec: String,
+    cookies: HashMap<String, String>,
+    fetched_at: Instant,
+}
+
+fn cookie_cache() -> &'static Mutex<Option<CookieCache>> {
+    static CACHE: OnceLock<Mutex<Option<CookieCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -112,6 +124,15 @@ fn candidate_browser_specs(input: &str) -> Vec<String> {
 /// Uses cliamp's zero-network `yt-dlp` browser cookie export trick to extract `.youtube.com`
 /// cookies from the user's existing browser session without ever asking the user to copy cookies.
 fn export_youtube_cookies_from_browser(spec: &str) -> Result<HashMap<String, String>, String> {
+    // Reuse freshly exported browser cookies in memory for 10 minutes so browsing/searching is instant.
+    if let Ok(guard) = cookie_cache().lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.spec == spec && entry.fetched_at.elapsed() < Duration::from_secs(600) {
+                return Ok(entry.cookies.clone());
+            }
+        }
+    }
+
     let tmp_dir = std::env::temp_dir().join(format!(
         "omamp-ytm-cookies-{}-{:08x}",
         std::process::id(),
@@ -172,6 +193,13 @@ fn export_youtube_cookies_from_browser(spec: &str) -> Result<HashMap<String, Str
     }
 
     if cookies.contains_key("SAPISID") || cookies.contains_key("__Secure-3PAPISID") {
+        if let Ok(mut guard) = cookie_cache().lock() {
+            *guard = Some(CookieCache {
+                spec: spec.to_string(),
+                cookies: cookies.clone(),
+                fetched_at: Instant::now(),
+            });
+        }
         Ok(cookies)
     } else {
         Err(format!(
@@ -288,13 +316,11 @@ fn load_cookies_for_cfg(cfg: &ServiceConfig) -> Option<HashMap<String, String>> 
     export_youtube_cookies_from_browser(spec).ok()
 }
 
-/// Fetches the user's real YouTube Music playlists and tracks using their browser session.
-/// Returns `(all_unique_tracks, vec_of_(playlist_name, playlist_tracks))`.
-pub fn fetch_library_and_playlists(
-    cfg: &ServiceConfig,
-) -> Result<(Vec<Track>, Vec<(String, Vec<Track>)>), String> {
+/// Fetches ONLY the user's YouTube Music playlist headers (`(title, browse_id)`) in 1 fast request
+/// so Connect finishes in ~1-2 seconds; each playlist's tracks lazy-load on click.
+pub fn fetch_playlist_headers(cfg: &ServiceConfig) -> Result<Vec<(String, String)>, String> {
     let Some(cookies) = load_cookies_for_cfg(cfg) else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Vec::new());
     };
 
     let body = json!({
@@ -304,33 +330,19 @@ pub fn fetch_library_and_playlists(
     let data = innertube_post("browse", body, Some(&cookies))?;
     let mut playlist_refs = Vec::new();
     collect_playlist_refs(&data, &mut playlist_refs);
+    playlist_refs.retain(|(_, bid)| bid != "VLSS");
+    Ok(playlist_refs)
+}
 
-    let mut all_tracks: Vec<Track> = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
-    let mut playlists_out: Vec<(String, Vec<Track>)> = Vec::new();
-
-    for (title, browse_id) in playlist_refs.into_iter().take(25) {
-        if browse_id == "VLSS" {
-            continue; // Skip "Sounds from Shorts"
-        }
-        let pbody = json!({
-            "context": web_remix_context(),
-            "browseId": browse_id
-        });
-        if let Ok(pdata) = innertube_post("browse", pbody, Some(&cookies)) {
-            let tracks = extract_tracks(&pdata, 100);
-            if !tracks.is_empty() {
-                for t in &tracks {
-                    if seen_ids.insert(t.id.clone()) {
-                        all_tracks.push(t.clone());
-                    }
-                }
-                playlists_out.push((title, tracks));
-            }
-        }
-    }
-
-    Ok((all_tracks, playlists_out))
+/// Lazy-loads tracks for a single YouTube Music playlist (`browse_id` like `VLPL...` or `VLLM`).
+pub fn fetch_playlist_tracks(cfg: &ServiceConfig, browse_id: &str) -> Result<Vec<Track>, String> {
+    let cookies = load_cookies_for_cfg(cfg);
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id
+    });
+    let data = innertube_post("browse", body, cookies.as_ref())?;
+    Ok(extract_tracks(&data, 200))
 }
 
 /// Searches official YouTube Music **Songs** via YouTube Music's Innertube `WEB_REMIX` API
@@ -532,12 +544,13 @@ fn parse_responsive_item(r: &Value) -> Option<Track> {
         artist = String::from("YouTube Music");
     }
 
-    let art_url = r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+    let raw_art = r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
         .as_array()
         .and_then(|arr| arr.last())
         .and_then(|t| t["url"].as_str())
         .map(str::to_string)
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
+    let art_url = upgrade_art_resolution(&raw_art);
 
     Some(Track {
         id: Track::make_id(ServiceKind::YouTubeMusic, &video_id),
@@ -553,8 +566,20 @@ fn parse_responsive_item(r: &Value) -> Option<Track> {
         stream_ref: format!("ytm:{video_id}"),
         bitrate_kbps: Some(160),
         sample_rate_hz: Some(48000),
-        format: "YTM".into(),
+        format: String::new(),
     })
+}
+
+/// Upgrades tiny 60px/120px Google album art thumbnails to crisp 600x600 square covers.
+fn upgrade_art_resolution(url: &str) -> String {
+    if (url.contains("lh3.googleusercontent.com") || url.contains("yt3.ggpht.com"))
+        && url.contains("=w")
+    {
+        if let Some(pos) = url.rfind('=') {
+            return format!("{}=w600-h600-l90-rj", &url[..pos]);
+        }
+    }
+    url.to_string()
 }
 
 fn join_runs(runs: &Value) -> String {

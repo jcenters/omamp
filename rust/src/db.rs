@@ -53,7 +53,8 @@ impl Database {
             CREATE TABLE IF NOT EXISTS playlists (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                remote_id TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS playlist_items (
@@ -73,6 +74,12 @@ impl Database {
             ",
         )
         .map_err(|e| format!("init schema: {e}"))?;
+
+        // Safe migration for existing databases created before remote_id existed.
+        let _ = conn.execute(
+            "ALTER TABLE playlists ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
 
         Ok(Self { conn })
     }
@@ -365,19 +372,19 @@ impl Database {
     pub fn list_playlists(&self) -> Vec<Playlist> {
         let mut stmt = match self
             .conn
-            .prepare("SELECT id, name, updated_at FROM playlists ORDER BY LOWER(name)")
+            .prepare("SELECT id, name, updated_at, COALESCE(remote_id, '') FROM playlists ORDER BY LOWER(name)")
         {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let raw: Vec<(String, String, i64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let raw: Vec<(String, String, i64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .ok()
             .map(|it| it.filter_map(Result::ok).collect())
             .unwrap_or_default();
 
         raw.into_iter()
-            .map(|(id, name, updated_at)| {
+            .map(|(id, name, updated_at, remote_id)| {
                 let tracks = self.playlist_tracks(&id);
                 let mut services = Vec::new();
                 for t in &tracks {
@@ -391,9 +398,80 @@ impl Database {
                     track_count: tracks.len(),
                     services,
                     updated_at,
+                    remote_id,
                 }
             })
             .collect()
+    }
+
+    pub fn get_playlist(&self, id: &str) -> Option<Playlist> {
+        self.list_playlists().into_iter().find(|p| p.id == id)
+    }
+
+    pub fn upsert_remote_playlist(&self, remote_id: &str, name: &str) -> Result<Playlist, String> {
+        let trimmed = name.trim();
+        let now = Self::now_secs();
+        let existing_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM playlists WHERE remote_id = ?1",
+                [remote_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+
+        let id = if let Some(eid) = existing_id {
+            self.conn
+                .execute(
+                    "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![trimmed, now, eid],
+                )
+                .map_err(|e| format!("update remote playlist: {e}"))?;
+            eid
+        } else {
+            let rand_part: u32 = rand::random();
+            let nid = format!("pl-{now}-{rand_part:08x}");
+            self.conn
+                .execute(
+                    "INSERT INTO playlists (id, name, updated_at, remote_id) VALUES (?1, ?2, ?3, ?4)",
+                    params![nid, trimmed, now, remote_id],
+                )
+                .map_err(|e| format!("insert remote playlist: {e}"))?;
+            nid
+        };
+
+        Ok(Playlist {
+            id,
+            name: trimmed.to_string(),
+            track_count: 0,
+            services: Vec::new(),
+            updated_at: now,
+            remote_id: remote_id.to_string(),
+        })
+    }
+
+    pub fn replace_playlist_tracks(&mut self, playlist_id: &str, tracks: &[Track]) -> Result<(), String> {
+        self.upsert_tracks(tracks)?;
+        self.conn
+            .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [playlist_id])
+            .map_err(|e| format!("clear playlist items: {e}"))?;
+        for (i, t) in tracks.iter().enumerate() {
+            self.conn
+                .execute(
+                    "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                    params![playlist_id, i as i64, t.id],
+                )
+                .map_err(|e| format!("insert playlist item: {e}"))?;
+        }
+        self.conn
+            .execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![Self::now_secs(), playlist_id],
+            )
+            .ok();
+        Ok(())
     }
 
     pub fn create_playlist(&self, name: &str) -> Result<Playlist, String> {
@@ -406,7 +484,7 @@ impl Database {
         let id = format!("pl-{now}-{rand_part:08x}");
         self.conn
             .execute(
-                "INSERT INTO playlists (id, name, updated_at) VALUES (?1, ?2, ?3)",
+                "INSERT INTO playlists (id, name, updated_at, remote_id) VALUES (?1, ?2, ?3, '')",
                 params![id, trimmed, now],
             )
             .map_err(|e| format!("create playlist: {e}"))?;
@@ -416,6 +494,7 @@ impl Database {
             track_count: 0,
             services: Vec::new(),
             updated_at: now,
+            remote_id: String::new(),
         })
     }
 
