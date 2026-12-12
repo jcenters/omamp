@@ -6,6 +6,8 @@
 
 **Omamp** is an Omarchy-native, Electron-free multi-service desktop music player inspired by [Soranix](https://github.com/mixooo/Soranix) and [`cliamp`](https://github.com/bjarneo/cliamp), built with a **Rust core** (`omamp-core`) and a **Qt Quick (QML)** desktop UI.
 
+**New here?** Read the [install and getting-started guide](docs/INSTALL.md).
+
 ## Features
 
 - **Rust backend (`rust/`):**
