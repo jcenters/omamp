@@ -1,6 +1,7 @@
 // omamp — Omarchy-native multi-service music player (Rust core + Qt Quick UI).
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -94,7 +95,14 @@ int main(int argc, char *argv[]) {
     // Matches the window to omamp.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon.
     app.setDesktopFileName(QStringLiteral("omamp"));
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omamp"), QIcon(QStringLiteral(":/omamp.svg"))));
+    auto refreshWindowIcon = [&app] {
+        const QString themedIcon = QDir::homePath() + QStringLiteral("/.local/state/omarchy/current/icons/omamp.svg");
+        if (QFileInfo::exists(themedIcon))
+            app.setWindowIcon(QIcon(themedIcon));
+        else
+            app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omamp"), QIcon(QStringLiteral(":/omamp.svg"))));
+    };
+    refreshWindowIcon();
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
     DotMatrixDisplay::registerQmlType();
@@ -103,6 +111,7 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
+    QObject::connect(&theme, &Theme::changed, &app, refreshWindowIcon);
     const bool lookMode = !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
     Backend backend({}, !lookMode, !lookMode);
     MprisService mpris(&backend);
