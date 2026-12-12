@@ -272,15 +272,37 @@ impl Database {
         let q = search.trim().to_ascii_lowercase();
         let like = format!("%{q}%");
 
-        let sql = match (service, q.is_empty()) {
-            (Some(_), true) => {
+        let is_ytm = matches!(service, Some(ServiceKind::YouTubeMusic));
+        let sql = match (service, is_ytm, q.is_empty()) {
+            (Some(_), true, true) => {
+                // YouTube Music view shows tracks from the user's own playlists / likes
+                // (never random stray search results, and never misleadingly empty).
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks
+                 WHERE service = ?1
+                   AND (in_library = 1 OR EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.track_id = tracks.id))
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+            (Some(_), true, false) => {
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks
+                 WHERE service = ?1
+                   AND (in_library = 1 OR EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.track_id = tracks.id))
+                   AND (LOWER(title) LIKE ?2 OR LOWER(artist) LIKE ?2 OR LOWER(album) LIKE ?2)
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+            (Some(_), false, true) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
                  FROM tracks WHERE in_library = 1 AND service = ?1
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
-            (Some(_), false) => {
+            (Some(_), false, false) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
                  FROM tracks WHERE in_library = 1 AND service = ?1
@@ -288,14 +310,14 @@ impl Database {
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
-            (None, true) => {
+            (None, _, true) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
                  FROM tracks WHERE in_library = 1
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
-            (None, false) => {
+            (None, _, false) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
                  FROM tracks
@@ -344,12 +366,15 @@ impl Database {
     }
 
     pub fn count_tracks(&self, service: ServiceKind) -> usize {
+        let sql = if service == ServiceKind::YouTubeMusic {
+            "SELECT COUNT(*) FROM tracks
+             WHERE service = ?1
+               AND (in_library = 1 OR EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.track_id = tracks.id))"
+        } else {
+            "SELECT COUNT(*) FROM tracks WHERE in_library = 1 AND service = ?1"
+        };
         self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM tracks WHERE in_library = 1 AND service = ?1",
-                [service.as_str()],
-                |r| r.get::<_, i64>(0),
-            )
+            .query_row(sql, [service.as_str()], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
             .max(0) as usize
     }

@@ -570,7 +570,8 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     spacing: 0
 
-                    readonly property bool stackedToolbar: middlePane.width < 520
+                    readonly property bool hasServiceActions: backend.activeService !== "all" && backend.activePlaylistId === ""
+                    readonly property bool stackedToolbar: middlePane.width < (hasServiceActions ? 700 : 540)
 
                     // Top toolbar: title + search + actions + drawer toggle (stacks cleanly on narrow tiles)
                     Rectangle {
@@ -829,6 +830,85 @@ ApplicationWindow {
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.clearError()
                             }
+                        }
+                    }
+
+                    // Quick-jump strip of the user's own YouTube Music playlists when viewing YouTube Music
+                    Rectangle {
+                        id: ytmPlaylistBar
+                        readonly property var ytmPlaylists: {
+                            if (backend.activeService !== "ytm" || backend.activePlaylistId !== "")
+                                return []
+                            const out = []
+                            for (let i = 0; i < backend.playlists.length; ++i) {
+                                const p = backend.playlists[i]
+                                const rid = String(p.remote_id || "")
+                                const nm = String(p.name || "")
+                                if (rid.indexOf("ytm:") === 0 || nm.indexOf("YTM:") === 0)
+                                    out.push(p)
+                            }
+                            return out
+                        }
+                        visible: ytmPlaylists.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: 42
+                        color: theme.colors.darker_background || theme.background
+
+                        ListView {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            orientation: ListView.Horizontal
+                            spacing: 6
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: ytmPlaylistBar.ytmPlaylists
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                implicitWidth: plChipRow.implicitWidth + 16
+                                implicitHeight: 26
+                                radius: Math.min(4, theme.radius)
+                                color: plChipHover.hovered ? theme.colors.selection : "transparent"
+                                border.color: theme.colors.selection
+                                border.width: 1
+
+                                HoverHandler { id: plChipHover }
+
+                                Row {
+                                    id: plChipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    Label {
+                                        text: String(modelData.name || "").replace(/^YTM:\s*/, "")
+                                        font.pixelSize: 11
+                                        color: theme.foreground
+                                    }
+
+                                    Label {
+                                        visible: Number(modelData.track_count || 0) > 0
+                                        text: String(modelData.track_count)
+                                        font.pixelSize: 10
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.openPlaylist(modelData.id)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: theme.colors.selection
                         }
                     }
 
