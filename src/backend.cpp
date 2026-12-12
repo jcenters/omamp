@@ -49,8 +49,8 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
     if (m_core->raw && enableIpc)
         omamp_set_ipc_callback(m_core->raw, &Backend::onIpcNotify, this);
 
-    // Only ticks while actively playing audio (zero idle polling, zero JSON allocation).
-    m_playbackTimer.setInterval(33);
+    // Only ticks while actively playing audio (60Hz zero-allocation FFI telemetry).
+    m_playbackTimer.setInterval(16);
     connect(&m_playbackTimer, &QTimer::timeout, this, [this] {
         if (!m_core || !m_core->raw)
             return;

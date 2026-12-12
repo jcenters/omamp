@@ -2,7 +2,6 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="IconGlyph.qml">IconGlyph.qml</file>
-        <file alias="DotMatrixMarquee.qml">DotMatrixMarquee.qml</file>
         <file alias="AmbientVisualizer.qml">AmbientVisualizer.qml</file>
         <file alias="VisualizerCanvas.qml">VisualizerCanvas.qml</file>
         <file alias="EqualizerPanel.qml">EqualizerPanel.qml</file>

@@ -23,7 +23,7 @@ ApplicationWindow {
     property int drawerTab: 0
     property bool drawerOpen: true
     property bool miniMode: false
-    property int visualizerStyle: 0 // 0: Bars, 1: Mirror, 2: Scope
+    property int visualizerStyle: 0 // 0: Spectrum, 1: Reactor, 2: Terrain, 3: Plasma, 4: Galaxy, 5: Waveform, 6: Sparks, 7: Cascade
     property bool ambientAutoActive: false
     property bool ambientManualPinned: false
     readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
@@ -156,8 +156,16 @@ ApplicationWindow {
     Shortcut { sequence: "e"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(1) } }
     Shortcut { sequence: "Alt+E"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(-1) } }
     Shortcut { sequence: "y"; enabled: !win.typing; onActivated: { if (win.drawerOpen && win.drawerTab === 1) win.drawerTab = 0; else { win.drawerOpen = true; win.drawerTab = 1 } } }
-    Shortcut { sequence: "v"; enabled: !win.typing; onActivated: win.visualizerStyle = (win.visualizerStyle + 1) % 3 }
+    Shortcut { sequence: "v"; enabled: !win.typing; onActivated: win.visualizerStyle = (win.visualizerStyle + 1) % 8 }
     Shortcut { sequence: "Shift+V"; enabled: !win.typing; onActivated: { win.ambientManualPinned = !win.ambientManualPinned; if (!win.ambientManualPinned) win.ambientAutoActive = false } }
+    Shortcut { sequence: "1"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 0 }
+    Shortcut { sequence: "2"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 1 }
+    Shortcut { sequence: "3"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 2 }
+    Shortcut { sequence: "4"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 3 }
+    Shortcut { sequence: "5"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 4 }
+    Shortcut { sequence: "6"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 5 }
+    Shortcut { sequence: "7"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 6 }
+    Shortcut { sequence: "8"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 7 }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.drawerOpen = !win.drawerOpen }
     Shortcut { sequence: "Ctrl+M"; onActivated: win.miniMode = !win.miniMode }
 
@@ -1186,9 +1194,10 @@ ApplicationWindow {
                                     VisualizerCanvas {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        Layout.minimumHeight: 100
+                                        Layout.minimumHeight: 112
                                         styleIndex: win.visualizerStyle
-                                        onStyleClicked: win.visualizerStyle = (win.visualizerStyle + 1) % 3
+                                        paused: win.ambientActive || !win.drawerOpen || win.drawerTab !== 0
+                                        onStyleClicked: win.visualizerStyle = (win.visualizerStyle + 1) % 8
                                     }
                                 }
                             }
@@ -1648,10 +1657,11 @@ ApplicationWindow {
             }
         }
 
-        // Full-window LED dot-matrix marquee + visualizer overlay when pointer leaves window (or Shift+V)
+        // Full-window unified LED dot-matrix idle display when pointer leaves window (or Shift+V)
         AmbientVisualizer {
             active: win.ambientActive
             styleIndex: win.visualizerStyle
+            onCycleStyleRequested: win.visualizerStyle = (win.visualizerStyle + 1) % 8
             onDismissRequested: {
                 win.ambientManualPinned = false
                 win.ambientAutoActive = false

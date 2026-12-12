@@ -16,6 +16,7 @@
 #include <cstdio>
 
 #include "backend.h"
+#include "dotmatrixdisplay.h"
 #include "mpris.h"
 #include "omamp_ffi.h"
 #include "theme.h"
@@ -92,6 +93,7 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omamp"), QIcon(QStringLiteral(":/omamp.svg"))));
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
+    DotMatrixDisplay::registerQmlType();
 
     Translator translator;
     app.installTranslator(&translator);

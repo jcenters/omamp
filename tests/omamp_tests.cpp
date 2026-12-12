@@ -14,6 +14,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "dotmatrixdisplay.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -157,7 +158,10 @@ class OmampTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        DotMatrixDisplay::registerQmlType();
+    }
 
     void rustCoreScaffoldsAllSevenServices() {
         QTemporaryDir dir;

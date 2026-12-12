@@ -1,17 +1,33 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
+import Omamp 1.0
 
-// Pure GPU scene-graph 32-band audio visualizer (zero Canvas/FBO overhead).
+// Compact embedded GPU dot-matrix visualizer for the Now Playing panel.
+// Shares the exact same 8 visualizers and Omarchy palette as the fullscreen idle display.
 Item {
     id: root
-    implicitHeight: 112
+    implicitHeight: 120
 
     property var spectrum: backend.spectrum
     property double levelLeft: backend.levelLeft
     property double levelRight: backend.levelRight
-    property int styleIndex: 0 // 0: Bars, 1: Mirror, 2: Scope
+    property int styleIndex: 0
+    property bool paused: false
     signal styleClicked()
+
+    function styleLabel(idx) {
+        switch (((idx % 8) + 8) % 8) {
+        case 0: return qsTr("Spectrum")
+        case 1: return qsTr("Reactor")
+        case 2: return qsTr("Terrain")
+        case 3: return qsTr("Plasma")
+        case 4: return qsTr("Galaxy")
+        case 5: return qsTr("Waveform")
+        case 6: return qsTr("Sparks")
+        case 7: return qsTr("Cascade")
+        default: return qsTr("Spectrum")
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -21,33 +37,23 @@ Item {
         border.width: 1
         clip: true
 
-        Item {
-            id: plotArea
+        DotMatrixDisplay {
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: 2
+            active: root.visible && !root.paused && backend.playing
+            compact: true
+            styleIndex: root.styleIndex
+            playing: backend.playing
+            spectrum: root.spectrum
+            levelLeft: root.levelLeft
+            levelRight: root.levelRight
 
-            Repeater {
-                model: 32
-                delegate: Rectangle {
-                    required property int index
-                    readonly property real val: Math.max(0.04, Math.min(1.0, Number(root.spectrum[index]) || 0))
-                    readonly property real gap: 2
-                    readonly property real barW: Math.max(2, (plotArea.width - gap * 31) / 32)
-
-                    x: index * (barW + gap)
-                    width: barW
-                    height: root.styleIndex === 2
-                            ? Math.max(3, barW)
-                            : Math.max(2, val * (plotArea.height - 4))
-                    y: root.styleIndex === 0
-                       ? (plotArea.height - height)
-                       : root.styleIndex === 1
-                       ? ((plotArea.height - height) / 2)
-                       : (plotArea.height - 4 - val * (plotArea.height - 8) - height / 2)
-                    radius: root.styleIndex === 2 ? height / 2 : 0
-                    color: val > 0.08 ? theme.accent : (theme.colors.muted || theme.foreground)
-                }
-            }
+            backgroundColor: theme.colors.darker_background || theme.background
+            unlitColor: theme.colors.selection
+            accentColor: theme.accent
+            foregroundColor: theme.foreground
+            themeColors: theme.colors
+            lightTheme: theme.light
         }
 
         MouseArea {
@@ -56,15 +62,24 @@ Item {
             onClicked: root.styleClicked()
         }
 
-        Label {
+        Rectangle {
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.margins: 6
-            text: root.styleIndex === 0 ? qsTr("Bars")
-                : root.styleIndex === 1 ? qsTr("Mirror")
-                : qsTr("Scope")
-            font.pixelSize: 10
-            color: theme.colors.muted || theme.foreground
+            anchors.margins: 5
+            implicitWidth: modeLbl.implicitWidth + 10
+            implicitHeight: modeLbl.implicitHeight + 4
+            radius: Math.min(3, theme.radius)
+            color: theme.colors.darker_background || theme.background
+            opacity: 0.78
+
+            Label {
+                id: modeLbl
+                anchors.centerIn: parent
+                text: root.styleLabel(root.styleIndex)
+                font.pixelSize: 10
+                font.bold: true
+                color: theme.colors.muted || theme.foreground
+            }
         }
     }
 }
