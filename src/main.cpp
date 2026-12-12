@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QJsonDocument>
@@ -105,6 +106,10 @@ int main(int argc, char *argv[]) {
     refreshWindowIcon();
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
+    // Follow Omarchy's system-wide monospace font alias (written by `omarchy font set`).
+    QFont omarchyFont(QStringLiteral("monospace"));
+    omarchyFont.setStyleHint(QFont::Monospace);
+    app.setFont(omarchyFont);
     DotMatrixDisplay::registerQmlType();
 
     Translator translator;

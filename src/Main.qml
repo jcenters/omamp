@@ -12,6 +12,7 @@ ApplicationWindow {
     visible: true
     title: backend.hasTrack ? (backend.trackTitle + " — Omamp") : "Omamp"
     color: theme.background
+    font.family: "monospace"
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
