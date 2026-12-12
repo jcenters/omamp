@@ -66,6 +66,14 @@ impl OmampCore {
         let audio = Arc::new(AudioEngine::new(enable_audio));
         audio.update_eq(&eq);
 
+        // Pre-warm the YouTube Music stream resolver in the background at launch
+        // so the very first track plays immediately without cold Python/keyring startup.
+        if enable_audio {
+            if let Some(ytm_cfg) = db.load_service_config(ServiceKind::YouTubeMusic) {
+                services::ytm::prewarm(Some(&ytm_cfg));
+            }
+        }
+
         let state = Arc::new(Mutex::new(EngineState {
             db,
             cover_cache_dir,
@@ -168,29 +176,31 @@ fn play_at_index(
 
     audio.play_source(resolved_url.clone(), start_ms)?;
 
-    let next_prefetch: Option<(Track, Option<crate::model::ServiceConfig>)> = {
+    let next_prefetch: Vec<(Track, Option<crate::model::ServiceConfig>)> = {
         let mut st = state.lock().unwrap();
         st.queue_index = Some(index);
         st.active_source_url = Some(resolved_url);
         st.status_message = format!("Playing {} — {}", track.title, track.artist);
-        st.queue.get(index + 1).cloned().and_then(|next_t| {
-            if next_t.service == ServiceKind::YouTubeMusic {
-                let cfg = st.db.load_service_config(ServiceKind::YouTubeMusic);
-                Some((next_t, cfg))
-            } else {
-                None
-            }
-        })
+        let cfg = st.db.load_service_config(ServiceKind::YouTubeMusic);
+        [index + 1, index + 2]
+            .into_iter()
+            .filter_map(|i| st.queue.get(i).cloned())
+            .filter(|t| t.service == ServiceKind::YouTubeMusic)
+            .map(|t| (t, cfg.clone()))
+            .collect()
     };
 
-    // Silently pre-resolve the next YouTube Music track into the warm cache so Next / auto-advance is instant (~75ms).
-    if let Some((next_track, cfg)) = next_prefetch {
+    // Silently pre-resolve the next 2 YouTube Music tracks on the dedicated prefetch worker
+    // so Next / auto-advance starts in ~75ms without blocking interactive clicks.
+    if !next_prefetch.is_empty() {
         std::thread::spawn(move || {
-            let id = next_track
-                .stream_ref
-                .strip_prefix("ytm:")
-                .unwrap_or(&next_track.service_track_id);
-            let _ = services::ytm::resolve_stream(cfg.as_ref(), id);
+            for (next_track, cfg) in next_prefetch {
+                let id = next_track
+                    .stream_ref
+                    .strip_prefix("ytm:")
+                    .unwrap_or(&next_track.service_track_id);
+                services::ytm::prefetch_stream(cfg.as_ref(), id);
+            }
         });
     }
 
@@ -709,6 +719,25 @@ fn dispatch_op(
             state.lock().unwrap().db.delete_playlist(id)?;
             Ok(json!({ "deleted": true }))
         }
+        "prefetch_track" => {
+            let track: Track = serde_json::from_value(req["track"].clone())
+                .map_err(|e| format!("invalid track: {e}"))?;
+            if track.service == ServiceKind::YouTubeMusic {
+                let cfg = state
+                    .lock()
+                    .unwrap()
+                    .db
+                    .load_service_config(ServiceKind::YouTubeMusic);
+                std::thread::spawn(move || {
+                    let id = track
+                        .stream_ref
+                        .strip_prefix("ytm:")
+                        .unwrap_or(&track.service_track_id);
+                    services::ytm::prefetch_stream(cfg.as_ref(), id);
+                });
+            }
+            Ok(json!({ "queued": true }))
+        }
         "playlist_tracks" => {
             let id = req["id"].as_str().unwrap_or("");
             let force = req["force"].as_bool().unwrap_or(false);
@@ -720,21 +749,40 @@ fn dispatch_op(
                 let ytm_cfg = st.db.load_service_config(ServiceKind::YouTubeMusic);
                 (cached, remote, ytm_cfg)
             };
-            if (!cached.is_empty() && !force) || remote_id.is_empty() {
-                return Ok(json!({ "tracks": cached }));
-            }
-            if let Some(browse_id) = remote_id.strip_prefix("ytm:") {
-                if let Some(cfg) = ytm_cfg {
-                    let fetched = services::ytm::fetch_playlist_tracks(&cfg, browse_id)?;
+            let result_tracks = if (!cached.is_empty() && !force) || remote_id.is_empty() {
+                cached
+            } else if let Some(browse_id) = remote_id.strip_prefix("ytm:") {
+                if let Some(cfg) = ytm_cfg.as_ref() {
+                    let fetched = services::ytm::fetch_playlist_tracks(cfg, browse_id)?;
                     state
                         .lock()
                         .unwrap()
                         .db
                         .replace_playlist_tracks(id, &fetched)?;
-                    return Ok(json!({ "tracks": fetched }));
+                    fetched
+                } else {
+                    cached
                 }
+            } else {
+                cached
+            };
+            // Pre-resolve the first 2 YouTube Music tracks of any opened playlist in the background.
+            let prefetch_list: Vec<Track> = result_tracks
+                .iter()
+                .filter(|t| t.service == ServiceKind::YouTubeMusic)
+                .take(2)
+                .cloned()
+                .collect();
+            if !prefetch_list.is_empty() {
+                let cfg_bg = ytm_cfg.clone();
+                std::thread::spawn(move || {
+                    for t in prefetch_list {
+                        let vid = t.stream_ref.strip_prefix("ytm:").unwrap_or(&t.service_track_id);
+                        services::ytm::prefetch_stream(cfg_bg.as_ref(), vid);
+                    }
+                });
             }
-            Ok(json!({ "tracks": cached }))
+            Ok(json!({ "tracks": result_tracks }))
         }
         "add_to_playlist" => {
             let pl_id = req["playlist_id"].as_str().unwrap_or("");

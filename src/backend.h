@@ -126,6 +126,9 @@ public:
     Q_INVOKABLE void nextTrack();
     Q_INVOKABLE void prevTrack();
     Q_INVOKABLE void seekMs(qint64 ms);
+    Q_INVOKABLE void seekRelativeMs(qint64 deltaMs);
+    Q_INVOKABLE void prefetchTrack(const QVariantMap &track);
+    Q_INVOKABLE void cycleEqPreset(int delta);
     Q_INVOKABLE void setVolume(double value);
     Q_INVOKABLE void adjustVolume(double delta);
     Q_INVOKABLE void toggleMute();

@@ -23,7 +23,13 @@ ApplicationWindow {
     property int drawerTab: 0
     property bool drawerOpen: true
     property bool miniMode: false
+    property int visualizerStyle: 0 // 0: Bars, 1: Mirror, 2: Scope
+    property bool ambientAutoActive: false
+    property bool ambientManualPinned: false
+    readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
+                                          && !win.typing && !win.miniMode && !helpPopup.opened
     property var pendingTrackForPlaylist: null
+    property var pendingPrefetchTrack: null
 
     readonly property bool typing: searchField.activeFocus || serviceDialog.opened
                                 || playlistDialog.opened || addToPlaylistPopup.opened
@@ -67,32 +73,133 @@ ApplicationWindow {
         return null
     }
 
-    // Keyboard-first Omarchy shortcuts (single-key bindings pause while typing).
+    function moveTrackCursor(delta) {
+        if (trackList.count === 0)
+            return
+        let next = trackList.currentIndex
+        if (next < 0)
+            next = delta > 0 ? 0 : trackList.count - 1
+        else
+            next = (next + delta + trackList.count) % trackList.count
+        trackList.currentIndex = next
+        trackList.positionViewAtIndex(next, ListView.Contain)
+        if (next >= 0 && next < backend.tracks.length)
+            schedulePrefetch(backend.tracks[next])
+    }
+
+    function schedulePrefetch(track) {
+        if (!track || track.service !== "ytm")
+            return
+        pendingPrefetchTrack = track
+        prefetchTimer.restart()
+    }
+
+    Timer {
+        id: prefetchTimer
+        interval: 220
+        onTriggered: {
+            if (win.pendingPrefetchTrack)
+                backend.prefetchTrack(win.pendingPrefetchTrack)
+        }
+    }
+
+    Timer {
+        id: ambientIdleTimer
+        interval: 800
+        running: !windowHover.hovered && backend.hasTrack && !win.typing && !win.miniMode
+                 && !helpPopup.opened && !win.ambientAutoActive
+        onTriggered: win.ambientAutoActive = true
+    }
+
+    // cliamp-compatible keyboard shortcuts (single-key bindings pause while typing).
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePlay() }
-    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: backend.nextTrack() }
-    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: backend.prevTrack() }
-    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.toggleShuffle() }
-    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
-    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: backend.toggleMute() }
-    Shortcut { sequence: "E"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2 } }
-    Shortcut { sequence: "L"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 1 } }
-    Shortcut { sequence: "V"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 0 } }
-    Shortcut { sequence: "U"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 3 } }
-    Shortcut { sequence: "D"; enabled: !win.typing; onActivated: win.drawerOpen = !win.drawerOpen }
-    Shortcut { sequence: "W"; enabled: !win.typing; onActivated: win.miniMode = !win.miniMode }
-    Shortcut { sequence: "/"; enabled: !win.typing && !win.miniMode; onActivated: searchField.forceActiveFocus() }
+    Shortcut { sequence: "s"; enabled: !win.typing; onActivated: backend.stop() }
+    Shortcut { sequence: ">"; enabled: !win.typing; onActivated: backend.nextTrack() }
+    Shortcut { sequence: "."; enabled: !win.typing; onActivated: backend.nextTrack() }
+    Shortcut { sequence: "<"; enabled: !win.typing; onActivated: backend.prevTrack() }
+    Shortcut { sequence: ","; enabled: !win.typing; onActivated: backend.prevTrack() }
+    Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: backend.seekRelativeMs(-5000) }
+    Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: backend.seekRelativeMs(5000) }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.typing; onActivated: backend.seekRelativeMs(-30000) }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.typing; onActivated: backend.seekRelativeMs(30000) }
     Shortcut { sequence: "+"; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
     Shortcut { sequence: "="; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
     Shortcut { sequence: "-"; enabled: !win.typing; onActivated: backend.adjustVolume(-0.05) }
+    Shortcut { sequence: "m"; enabled: !win.typing; onActivated: backend.toggleMute() }
+    Shortcut { sequence: "z"; enabled: !win.typing; onActivated: backend.toggleShuffle() }
+    Shortcut { sequence: "r"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
+
+    // Navigation & track list (cliamp vim/arrow navigation)
+    Shortcut { sequence: "j"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(1) }
+    Shortcut { sequence: "Down"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(1) }
+    Shortcut { sequence: "k"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-1) }
+    Shortcut { sequence: "Up"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-1) }
+    Shortcut { sequence: "g"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
+    Shortcut { sequence: "Home"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
+    Shortcut { sequence: "Shift+G"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
+    Shortcut { sequence: "End"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(10) }
+    Shortcut { sequence: "Ctrl+D"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(10) }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-10) }
+    Shortcut { sequence: "Ctrl+U"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-10) }
+    Shortcut { sequence: "Return"; enabled: !win.typing && !win.ambientActive && trackList.currentIndex >= 0; onActivated: backend.playTrackIndex(trackList.currentIndex) }
+    Shortcut { sequence: "Enter"; enabled: !win.typing && !win.ambientActive && trackList.currentIndex >= 0; onActivated: backend.playTrackIndex(trackList.currentIndex) }
+    Shortcut { sequence: "/"; enabled: !win.typing && !win.miniMode; onActivated: { win.ambientManualPinned = false; win.ambientAutoActive = false; searchField.forceActiveFocus() } }
+    Shortcut { sequence: "Ctrl+F"; enabled: !win.miniMode; onActivated: { win.ambientManualPinned = false; win.ambientAutoActive = false; searchField.forceActiveFocus() } }
+
+    // Playlist, queue, EQ, lyrics, visualizer (cliamp parity)
+    Shortcut { sequence: "a"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: backend.enqueueTrack(backend.tracks[trackList.currentIndex]) }
+    Shortcut { sequence: "Shift+A"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 3 } }
+    Shortcut { sequence: "w"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: { win.pendingTrackForPlaylist = backend.tracks[trackList.currentIndex]; addToPlaylistPopup.open() } }
+    Shortcut { sequence: "x"; enabled: !win.typing && backend.activePlaylistId !== "" && trackList.currentIndex >= 0; onActivated: backend.removeTrackFromPlaylist(backend.activePlaylistId, trackList.currentIndex) }
+    Shortcut { sequence: "o"; enabled: !win.typing; onActivated: backend.chooseLocalFolder() }
+    Shortcut { sequence: "e"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(1) } }
+    Shortcut { sequence: "Alt+E"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(-1) } }
+    Shortcut { sequence: "y"; enabled: !win.typing; onActivated: { if (win.drawerOpen && win.drawerTab === 1) win.drawerTab = 0; else { win.drawerOpen = true; win.drawerTab = 1 } } }
+    Shortcut { sequence: "v"; enabled: !win.typing; onActivated: win.visualizerStyle = (win.visualizerStyle + 1) % 3 }
+    Shortcut { sequence: "Shift+V"; enabled: !win.typing; onActivated: { win.ambientManualPinned = !win.ambientManualPinned; if (!win.ambientManualPinned) win.ambientAutoActive = false } }
+    Shortcut { sequence: "Ctrl+B"; onActivated: win.drawerOpen = !win.drawerOpen }
+    Shortcut { sequence: "Ctrl+M"; onActivated: win.miniMode = !win.miniMode }
+
+    // Provider quick-switches (Shift+letter, matching cliamp)
+    Shortcut { sequence: "Shift+L"; enabled: !win.typing; onActivated: backend.selectService("local") }
+    Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.selectService("plex") }
+    Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: backend.selectService("jellyfin") }
+    Shortcut { sequence: "Shift+Y"; enabled: !win.typing; onActivated: backend.selectService("ytm") }
+    Shortcut { sequence: "Shift+S"; enabled: !win.typing; onActivated: backend.selectService("spotify") }
+    Shortcut { sequence: "Shift+C"; enabled: !win.typing; onActivated: backend.selectService("soundcloud") }
+    Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.selectService("navidrome") }
+    Shortcut { sequence: "b"; enabled: !win.typing; onActivated: { win.ambientManualPinned = false; win.ambientAutoActive = false; backend.selectService("all") } }
+    Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: {
+        if (win.ambientActive) { win.ambientManualPinned = false; win.ambientAutoActive = false }
+        else if (helpPopup.opened) { helpPopup.close() }
+        else if (backend.searchQuery !== "") { searchField.text = ""; backend.setSearchQuery("") }
+        else if (backend.activePlaylistId !== "" || backend.activeService !== "all") { backend.selectService("all") }
+    } }
+
+    // Help & quit
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
+    Shortcut { sequence: "Ctrl+K"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "F1"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+    Shortcut { sequence: "q"; enabled: !win.typing; onActivated: {
+        if (win.ambientActive) { win.ambientManualPinned = false; win.ambientAutoActive = false }
+        else if (helpPopup.opened) { helpPopup.close() }
+        else { Qt.quit() }
+    } }
 
     Item {
         anchors.fill: parent
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
+
+        HoverHandler {
+            id: windowHover
+            onHoveredChanged: {
+                if (hovered)
+                    win.ambientAutoActive = false
+            }
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -619,7 +726,10 @@ ApplicationWindow {
                                      : rowHover.hovered ? (theme.colors.lighter_background || theme.background)
                                      : "transparent"
 
-                                HoverHandler { id: rowHover }
+                                HoverHandler {
+                                    id: rowHover
+                                    onHoveredChanged: if (hovered) win.schedulePrefetch(modelData)
+                                }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -991,6 +1101,8 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         Layout.minimumHeight: 100
+                                        styleIndex: win.visualizerStyle
+                                        onStyleClicked: win.visualizerStyle = (win.visualizerStyle + 1) % 3
                                     }
                                 }
                             }
@@ -1292,30 +1404,28 @@ ApplicationWindow {
                                 }
                             }
 
-                            Button {
+                            Rectangle {
                                 id: playButton
                                 objectName: "playButton"
                                 implicitWidth: 44
                                 implicitHeight: 34
-                                topInset: 0
-                                bottomInset: 0
-                                leftInset: 0
-                                rightInset: 0
-                                padding: 0
-                                focusPolicy: Qt.NoFocus
-                                onClicked: backend.togglePlay()
-                                background: Rectangle {
-                                    radius: Math.min(4, theme.radius)
-                                    color: playButton.pressed ? Qt.darker(theme.accent, 1.15) : theme.accent
+                                radius: Math.min(4, theme.radius)
+                                color: playMouse.pressed ? Qt.darker(theme.accent, 1.15) : theme.accent
+
+                                IconGlyph {
+                                    id: playGlyphItem
+                                    objectName: "playGlyph"
+                                    anchors.centerIn: parent
+                                    name: backend.playing ? "pause" : "play"
+                                    size: 16
+                                    color: theme.accentForeground
                                 }
-                                contentItem: Item {
-                                    IconGlyph {
-                                        objectName: "playGlyph"
-                                        anchors.centerIn: parent
-                                        name: backend.playing ? "pause" : "play"
-                                        size: 16
-                                        color: theme.accentForeground
-                                    }
+
+                                MouseArea {
+                                    id: playMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.togglePlay()
                                 }
                             }
 
@@ -1451,6 +1561,16 @@ ApplicationWindow {
                 }
             }
         }
+
+        // Full-window LED dot-matrix marquee + visualizer overlay when pointer leaves window (or Shift+V)
+        AmbientVisualizer {
+            active: win.ambientActive
+            styleIndex: win.visualizerStyle
+            onDismissRequested: {
+                win.ambientManualPinned = false
+                win.ambientAutoActive = false
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -1572,22 +1692,25 @@ ApplicationWindow {
 
             Repeater {
                 model: [
-                    { keys: "Space", action: qsTr("Play or pause") },
-                    { keys: "N / P", action: qsTr("Next or previous track") },
-                    { keys: "S / R", action: qsTr("Toggle shuffle or repeat") },
-                    { keys: "+ / - / M", action: qsTr("Volume up, down, or mute") },
-                    { keys: "/", action: qsTr("Focus search") },
-                    { keys: "V / L / E / U", action: qsTr("Now Playing, Lyrics, EQ, or Queue") },
-                    { keys: "D / W", action: qsTr("Toggle side panel or mini mode") },
-                    { keys: "? / F1", action: qsTr("Show or hide shortcuts") },
-                    { keys: "Q / Ctrl+Q", action: qsTr("Quit") }
+                    { keys: "Space / s", action: qsTr("Play, pause, or stop") },
+                    { keys: "> . / < ,", action: qsTr("Next or previous track") },
+                    { keys: "← → / Shift+← →", action: qsTr("Seek 5s or 30s") },
+                    { keys: "+ / - / m", action: qsTr("Volume up, down, or mute") },
+                    { keys: "z / r", action: qsTr("Toggle shuffle or repeat") },
+                    { keys: "j k / g G / Enter", action: qsTr("Navigate tracks and play") },
+                    { keys: "/ / Ctrl+F", action: qsTr("Filter or search service") },
+                    { keys: "a / Shift+A / w", action: qsTr("Queue, open Queue, or add to playlist") },
+                    { keys: "e / y / v / Shift+V", action: qsTr("EQ preset, Lyrics, Visualizer, or Fullscreen") },
+                    { keys: "Shift+L P J Y S C N", action: qsTr("Switch source (Local, Plex, Jellyfin, YTM...)") },
+                    { keys: "Ctrl+B / Ctrl+M / o", action: qsTr("Side panel, Mini mode, or Add folder") },
+                    { keys: "? / Ctrl+K / q", action: qsTr("Shortcuts overlay or quit") }
                 ]
                 delegate: RowLayout {
                     required property var modelData
                     spacing: 24
 
                     Label {
-                        Layout.preferredWidth: 96
+                        Layout.preferredWidth: 148
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true

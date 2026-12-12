@@ -50,6 +50,11 @@ fn warm_resolver() -> &'static Mutex<Option<WarmResolver>> {
     WORKER.get_or_init(|| Mutex::new(None))
 }
 
+fn prefetch_resolver() -> &'static Mutex<Option<WarmResolver>> {
+    static WORKER: OnceLock<Mutex<Option<WarmResolver>>> = OnceLock::new();
+    WORKER.get_or_init(|| Mutex::new(None))
+}
+
 const RESOLVER_SCRIPT: &str = r#"
 import sys, json, os, shutil
 ytdlp_bin = shutil.which("yt-dlp") or "/usr/bin/yt-dlp"
@@ -442,17 +447,49 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
     Ok(extract_tracks(&data, limit.clamp(1, 50)))
 }
 
+/// Pre-warms the cookie cache and interactive resolver in the background at app startup
+/// so the very first YouTube Music play never waits for Python boot or keyring unlock.
+pub fn prewarm(cfg: Option<&ServiceConfig>) {
+    let browser = cfg
+        .and_then(|c| c.extra["cookies_from_browser"].as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    std::thread::spawn(move || {
+        let cookie_path = if !browser.is_empty() {
+            export_youtube_cookies_from_browser(&browser)
+                .ok()
+                .map(|(_, p)| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let _ = ensure_worker(warm_resolver(), &browser, &cookie_path);
+    });
+}
+
 /// Resolves a direct authenticated stream URL + headers using our warm persistent `yt_dlp`
-/// worker (cached in memory for 3 hours -> 75ms instant start on seek/next/replay, ~2.3s cold
-/// vs ~6-10s cold subprocess). Falls back cleanly to `ytdlp://` if Python worker isn't available.
+/// worker (cached in memory for 3 hours -> 75ms instant start on seek/next/replay).
+/// Uses a dedicated prefetch worker when `background == true` so prefetching never blocks clicks.
 pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<String, String> {
+    resolve_stream_inner(cfg, video_id, false)
+}
+
+pub fn prefetch_stream(cfg: Option<&ServiceConfig>, video_id: &str) {
+    let _ = resolve_stream_inner(cfg, video_id, true);
+}
+
+fn resolve_stream_inner(
+    cfg: Option<&ServiceConfig>,
+    video_id: &str,
+    background: bool,
+) -> Result<String, String> {
     let target = if video_id.starts_with("http://") || video_id.starts_with("https://") {
         video_id.to_string()
     } else {
         format!("{YTM_ORIGIN}/watch?v={video_id}")
     };
 
-    // Fast path: return cached direct stream URL + headers (valid for ~6h on googlevideo; refresh at 3h).
     if let Ok(cache) = stream_cache().lock() {
         if let Some(entry) = cache.get(&target) {
             if entry.resolved_at.elapsed() < Duration::from_secs(3 * 3600) {
@@ -475,7 +512,12 @@ pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<Str
         String::new()
     };
 
-    if let Ok(direct_ref) = resolve_via_warm_worker(browser, &cookie_path, &target) {
+    let slot = if background {
+        prefetch_resolver()
+    } else {
+        warm_resolver()
+    };
+    if let Ok(direct_ref) = resolve_via_worker(slot, browser, &cookie_path, &target) {
         if let Ok(mut cache) = stream_cache().lock() {
             cache.insert(
                 target,
@@ -495,8 +537,12 @@ pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<Str
     }
 }
 
-fn resolve_via_warm_worker(spec: &str, cookie_path: &str, target: &str) -> Result<String, String> {
-    let mut guard = warm_resolver().lock().map_err(|_| "resolver lock".to_string())?;
+fn ensure_worker(
+    slot: &'static Mutex<Option<WarmResolver>>,
+    spec: &str,
+    cookie_path: &str,
+) -> Result<(), String> {
+    let mut guard = slot.lock().map_err(|_| "resolver lock".to_string())?;
     let needs_spawn = match guard.as_ref() {
         Some(w) => w.spec != spec,
         None => true,
@@ -519,7 +565,17 @@ fn resolve_via_warm_worker(spec: &str, cookie_path: &str, target: &str) -> Resul
             stdout,
         });
     }
+    Ok(())
+}
 
+fn resolve_via_worker(
+    slot: &'static Mutex<Option<WarmResolver>>,
+    spec: &str,
+    cookie_path: &str,
+    target: &str,
+) -> Result<String, String> {
+    ensure_worker(slot, spec, cookie_path)?;
+    let mut guard = slot.lock().map_err(|_| "resolver lock".to_string())?;
     let worker = guard.as_mut().ok_or("no worker")?;
     if writeln!(worker.stdin, "{target}").is_err() || worker.stdin.flush().is_err() {
         *guard = None;

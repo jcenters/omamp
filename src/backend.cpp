@@ -338,6 +338,33 @@ void Backend::seekMs(qint64 ms) {
         applySnapshot(res.value(QStringLiteral("data")).toObject());
 }
 
+void Backend::seekRelativeMs(qint64 deltaMs) {
+    if (!hasTrack())
+        return;
+    const qint64 target = std::clamp<qint64>(m_positionMs + deltaMs, 0, std::max<qint64>(0, m_durationMs));
+    seekMs(target);
+}
+
+void Backend::prefetchTrack(const QVariantMap &track) {
+    if (track.value(QStringLiteral("service")).toString() != QStringLiteral("ytm"))
+        return;
+    runSync({{QStringLiteral("op"), QStringLiteral("prefetch_track")},
+             {QStringLiteral("track"), QJsonObject::fromVariantMap(track)}});
+}
+
+void Backend::cycleEqPreset(int delta) {
+    static const QStringList kPresets{
+        QStringLiteral("Flat"), QStringLiteral("Bass Boost"), QStringLiteral("Rock"),
+        QStringLiteral("Electronic"), QStringLiteral("Jazz"), QStringLiteral("Classical"),
+        QStringLiteral("Vocal"), QStringLiteral("Loudness"),
+    };
+    int idx = kPresets.indexOf(m_eqPreset);
+    if (idx < 0)
+        idx = 0;
+    const int next = (idx + delta + kPresets.size()) % kPresets.size();
+    applyEqPreset(kPresets[next]);
+}
+
 void Backend::setVolume(double value) {
     const double clamped = std::clamp(value, 0.0, 1.0);
     const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("volume")},
@@ -452,6 +479,16 @@ void Backend::runRemoteSearch() {
                      m_activePlaylistId.clear();
                      m_tracks = res.value(QStringLiteral("data")).toObject().value(QStringLiteral("tracks")).toArray().toVariantList();
                      emit libraryChanged();
+                     // Proactively prefetch top 2 YouTube Music search results so playing them is instant.
+                     int prefetched = 0;
+                     for (const QVariant &v : m_tracks) {
+                         const QVariantMap m = v.toMap();
+                         if (m.value(QStringLiteral("service")).toString() == QStringLiteral("ytm")) {
+                             prefetchTrack(m);
+                             if (++prefetched >= 2)
+                                 break;
+                         }
+                     }
                  }
              });
 }

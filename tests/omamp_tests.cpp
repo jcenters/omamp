@@ -371,15 +371,21 @@ private slots:
         QVERIFY(playGlyph);
         QCOMPARE(playGlyph->property("color").value<QColor>(), theme.accentForeground());
 
-        // Keyboard shortcuts: E switches to EQ tab, M toggles mute, S toggles shuffle, ? opens help.
+        // cliamp keyboard shortcuts: e opens/cycles EQ, m toggles mute, z toggles shuffle,
+        // Shift+V toggles full-screen dot-matrix visualizer, ? opens help.
         QTest::keyClick(window, Qt::Key_E);
         QCOMPARE(window->property("drawerTab").toInt(), 2);
 
         QTest::keyClick(window, Qt::Key_M);
         QVERIFY(backend.muted());
 
-        QTest::keyClick(window, Qt::Key_S);
+        QTest::keyClick(window, Qt::Key_Z);
         QVERIFY(backend.shuffle());
+
+        QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+        QVERIFY(window->property("ambientActive").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!window->property("ambientActive").toBool());
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);

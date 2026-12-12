@@ -11,6 +11,7 @@ Item {
     property double levelLeft: backend.levelLeft
     property double levelRight: backend.levelRight
     property int styleIndex: 0 // 0: Bars, 1: Mirror, 2: Scope
+    signal styleClicked()
 
     onSpectrumChanged: canvas.requestPaint()
     onStyleIndexChanged: canvas.requestPaint()
@@ -85,7 +86,7 @@ Item {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.styleIndex = (root.styleIndex + 1) % 3
+            onClicked: root.styleClicked()
         }
 
         Label {

@@ -28,19 +28,27 @@
   - Event-driven Quickshell bar widget backed by Omarchy's MPRIS service (zero polling)
   - Shows now-playing track/artist in the bar, right-click play/pause, scroll skip, and left-click `PopupCard` with cover art, transport buttons, and quick raise/launch
 
-## Keyboard Shortcuts
+## Keyboard Shortcuts (`cliamp`-compatible)
 
 | Key | Action |
 |---|---|
-| `Space` | Play or pause |
-| `N` / `P` | Next or previous track |
-| `S` / `R` | Toggle shuffle or cycle repeat (Off / All / One) |
-| `+` / `-` / `M` | Volume up, down, or mute |
-| `/` | Focus search (Enter runs remote service search) |
-| `V` / `L` / `E` / `U` | Switch side panel to Now Playing, Lyrics, EQ, or Queue |
-| `D` / `W` | Toggle side panel or compact Mini Mode |
-| `?` / `F1` | Show or hide keyboard shortcuts |
-| `Q` / `Ctrl+Q` | Quit |
+| `Space` / `s` | Play, pause, or stop |
+| `>` `.` / `<` `,` | Next or previous track |
+| `Left` `Right` / `Shift+Left` `Shift+Right` | Seek 5s or 30s |
+| `+` `=` / `-` / `m` | Volume up, down, or mute |
+| `z` / `r` | Toggle shuffle or cycle repeat (Off / All / One) |
+| `j` `k` / `↑` `↓` / `g` `G` / `Enter` | Navigate track list and play |
+| `PageUp` `PageDown` / `Ctrl+U` `Ctrl+D` | Page up or down |
+| `/` / `Ctrl+F` | Focus filter or search service |
+| `a` / `Shift+A` / `w` / `x` | Queue track, open Queue, add to playlist, or remove |
+| `e` / `Alt+E` | Cycle EQ presets (forward / backward) |
+| `y` | Toggle synced Lyrics |
+| `v` / `Shift+V` | Cycle visualizer style or toggle full-screen LED dot-matrix visualizer |
+| `Shift+L` `P` `J` `Y` `S` `C` `N` | Switch source (Local, Plex, Jellyfin, YouTube Music, Spotify, SoundCloud, Navidrome) |
+| `b` / `Esc` | Back to All Music / exit full-screen visualizer / clear search |
+| `Ctrl+B` / `Ctrl+M` / `o` | Toggle side panel, Mini Mode, or add local music folder |
+| `?` / `Ctrl+K` / `F1` | Show or hide keyboard shortcuts |
+| `q` / `Ctrl+Q` | Exit full-screen visualizer or quit |
 
 ## CLI
 

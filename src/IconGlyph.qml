@@ -34,17 +34,20 @@ Item {
 
             const n = root.name
             if (n === "play") {
-                // Optically centered right-pointing triangle (visual center sits at 50%).
+                // Balanced play triangle: geometric centroid sits slightly right of base,
+                // so x=0.25..0.77 lands dead-center optically inside a centered square box.
                 ctx.beginPath()
-                ctx.moveTo(w * 0.28, h * 0.16)
-                ctx.lineTo(w * 0.80, h * 0.50)
-                ctx.lineTo(w * 0.28, h * 0.84)
+                ctx.moveTo(w * 0.25, h * 0.16)
+                ctx.lineTo(w * 0.77, h * 0.50)
+                ctx.lineTo(w * 0.25, h * 0.84)
                 ctx.closePath()
                 ctx.fill()
             } else if (n === "pause") {
-                const bw = Math.max(2, w * 0.20)
-                ctx.fillRect(w * 0.24, h * 0.18, bw, h * 0.64)
-                ctx.fillRect(w * 0.76 - bw, h * 0.18, bw, h * 0.64)
+                const bw = Math.max(2, Math.round(w * 0.18))
+                const leftX = Math.round(w * 0.24)
+                const rightX = Math.round(w - leftX - bw)
+                ctx.fillRect(leftX, Math.round(h * 0.18), bw, Math.round(h * 0.64))
+                ctx.fillRect(rightX, Math.round(h * 0.18), bw, Math.round(h * 0.64))
             } else if (n === "prev") {
                 const bw = Math.max(2, w * 0.14)
                 ctx.fillRect(w * 0.18, h * 0.22, bw, h * 0.56)
