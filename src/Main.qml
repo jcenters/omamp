@@ -36,6 +36,15 @@ ApplicationWindow {
     readonly property int visualizerStyle: backend.visualizerStyle
     property bool ambientAutoActive: false
     property bool ambientManualPinned: false
+    // Set when the user leaves the visualizer by keyboard, so it doesn't pop straight back
+    // while the pointer is still outside the window. Cleared when the pointer re-enters.
+    property bool ambientSnoozed: false
+
+    function dismissAmbient() {
+        ambientManualPinned = false
+        ambientAutoActive = false
+        ambientSnoozed = true
+    }
     readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
                                           && !win.typing && !win.miniMode && !helpPopup.opened
 
@@ -110,7 +119,8 @@ ApplicationWindow {
         if (next < 0)
             next = delta > 0 ? 0 : trackList.count - 1
         else
-            next = (next + delta + trackList.count) % trackList.count
+            next = Math.max(0, Math.min(trackList.count - 1, next + delta))
+        trackList.scrollVelocity = 0
         trackList.currentIndex = next
         trackList.positionViewAtIndex(next, ListView.Contain)
         if (next >= 0 && next < backend.tracks.length)
@@ -137,7 +147,7 @@ ApplicationWindow {
         id: ambientIdleTimer
         interval: 800
         running: !windowHover.hovered && backend.hasTrack && !win.typing && !win.miniMode
-                 && !helpPopup.opened && !win.ambientAutoActive
+                 && !helpPopup.opened && !win.ambientAutoActive && !win.ambientSnoozed
         onTriggered: win.ambientAutoActive = true
     }
 
@@ -169,18 +179,18 @@ ApplicationWindow {
     Shortcut { sequence: "r"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
 
     // Navigation & track list (cliamp vim/arrow navigation)
-    Shortcut { sequence: "j"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(1) }
-    Shortcut { sequence: "Down"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(1) }
-    Shortcut { sequence: "k"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-1) }
-    Shortcut { sequence: "Up"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-1) }
-    Shortcut { sequence: "g"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
-    Shortcut { sequence: "Home"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
-    Shortcut { sequence: "Shift+G"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
-    Shortcut { sequence: "End"; enabled: !win.typing && !win.ambientActive && trackList.count > 0; onActivated: { trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
-    Shortcut { sequence: "PgDown"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(10) }
-    Shortcut { sequence: "Ctrl+D"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(10) }
-    Shortcut { sequence: "PgUp"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-10) }
-    Shortcut { sequence: "Ctrl+U"; enabled: !win.typing && !win.ambientActive; onActivated: win.moveTrackCursor(-10) }
+    Shortcut { sequence: "j"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(1) } }
+    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(1) } }
+    Shortcut { sequence: "k"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-1) } }
+    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-1) } }
+    Shortcut { sequence: "g"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
+    Shortcut { sequence: "Home"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
+    Shortcut { sequence: "Shift+G"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
+    Shortcut { sequence: "End"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(10) } }
+    Shortcut { sequence: "Ctrl+D"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(10) } }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-10) } }
+    Shortcut { sequence: "Ctrl+U"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-10) } }
     Shortcut { sequence: "Return"; enabled: !win.typing && !win.ambientActive && trackList.currentIndex >= 0; onActivated: backend.playTrackIndex(trackList.currentIndex) }
     Shortcut { sequence: "Enter"; enabled: !win.typing && !win.ambientActive && trackList.currentIndex >= 0; onActivated: backend.playTrackIndex(trackList.currentIndex) }
     Shortcut { sequence: "/"; enabled: !win.typing && !win.miniMode; onActivated: { win.ambientManualPinned = false; win.ambientAutoActive = false; searchField.forceActiveFocus() } }
@@ -219,7 +229,7 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.selectService("navidrome") }
     Shortcut { sequence: "b"; enabled: !win.typing; onActivated: { win.ambientManualPinned = false; win.ambientAutoActive = false; backend.selectService("all") } }
     Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: {
-        if (win.ambientActive) { win.ambientManualPinned = false; win.ambientAutoActive = false }
+        if (win.ambientActive) { win.dismissAmbient() }
         else if (helpPopup.opened) { helpPopup.close() }
         else if (backend.browseKind !== "") { backend.backToSearchResults() }
         else if (backend.searchQuery !== "") { searchField.text = ""; backend.setSearchQuery("") }
@@ -232,7 +242,7 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "q"; enabled: !win.typing; onActivated: {
-        if (win.ambientActive) { win.ambientManualPinned = false; win.ambientAutoActive = false }
+        if (win.ambientActive) { win.dismissAmbient() }
         else if (helpPopup.opened) { helpPopup.close() }
         else { Qt.quit() }
     } }
@@ -242,11 +252,23 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
+        TapHandler {
+            acceptedButtons: Qt.AllButtons
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: function(eventPoint) {
+                const p = searchField.mapFromItem(null, eventPoint.scenePosition.x, eventPoint.scenePosition.y)
+                if (!searchField.contains(p))
+                    searchField.focus = false
+            }
+        }
+
         HoverHandler {
             id: windowHover
             onHoveredChanged: {
-                if (hovered)
+                if (hovered) {
                     win.ambientAutoActive = false
+                    win.ambientSnoozed = false
+                }
             }
         }
 
@@ -769,7 +791,7 @@ ApplicationWindow {
                                         clip: true
                                         text: backend.searchQuery
                                         onTextEdited: backend.setSearchQuery(text)
-                                        onAccepted: { win.searchTab = 0; backend.runRemoteSearch() }
+                                        onAccepted: { win.searchTab = 0; backend.runRemoteSearch(); focus = false }
                                         Keys.onEscapePressed: focus = false
                                     }
 
@@ -1213,12 +1235,24 @@ ApplicationWindow {
                                 required property int index
                                 required property var modelData
                                 readonly property bool isCurrent: backend.trackId === modelData.id
+                                readonly property bool isCursor: ListView.isCurrentItem
                                 width: ListView.view.width
                                 height: 48
                                 radius: Math.min(4, theme.radius)
                                 color: isCurrent ? theme.colors.selection
-                                     : rowHover.hovered ? (theme.colors.lighter_background || theme.background)
+                                     : (isCursor || rowHover.hovered) ? (theme.colors.lighter_background || theme.background)
                                      : "transparent"
+
+                                // Keyboard cursor marker (j / k / arrows move this)
+                                Rectangle {
+                                    visible: isCursor
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 3
+                                    height: parent.height - 14
+                                    radius: 1
+                                    color: theme.accent
+                                }
 
                                 HoverHandler { id: rowHover }
 
@@ -1403,7 +1437,7 @@ ApplicationWindow {
                                     anchors.rightMargin: rowHover.hovered ? 82 : 0
                                     cursorShape: Qt.PointingHandCursor
                                     onDoubleClicked: backend.playTrackIndex(index)
-                                    onClicked: trackList.currentIndex = index
+                                    onClicked: { searchField.focus = false; trackList.currentIndex = index }
                                 }
                             }
                         }

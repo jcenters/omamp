@@ -346,6 +346,82 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void vimKeysMoveTheCursorReliably() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("omamp.db"), false, false);
+
+        backend.createPlaylist("Vim");
+        const QString plId = backend.playlists().first().toMap().value("id").toString();
+        for (int i = 1; i <= 5; ++i) {
+            QVariantMap t{{"id", QString("local:%1").arg(i)}, {"service", "local"},
+                          {"service_track_id", QString::number(i)}, {"title", QString("Track %1").arg(i)},
+                          {"artist", "Artist"}, {"album", "Album"}, {"duration_ms", 1000},
+                          {"art_url", ""}, {"stream_ref", "file:///dev/null"}, {"format", "FLAC"}};
+            backend.addTrackToPlaylist(plId, t);
+        }
+        backend.openPlaylist(plId);
+        QCOMPARE(backend.tracks().size(), 5);
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *list = item(window->contentItem(), "trackList");
+        QVERIFY(list);
+        auto index = [&] { return list->property("currentIndex").toInt(); };
+        QTRY_COMPARE(list->property("count").toInt(), 5);
+        QCOMPARE(index(), 0);
+
+        // j / k / arrows move one row; the ends stop instead of wrapping around.
+        QTest::keyClick(window, Qt::Key_J);
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(index(), 2);
+        QTest::keyClick(window, Qt::Key_K);
+        QCOMPARE(index(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(index(), 2);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(index(), 1);
+        QTest::keyClick(window, Qt::Key_G, Qt::ShiftModifier);
+        QCOMPARE(index(), 4);
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(index(), 4);
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(index(), 0);
+        QTest::keyClick(window, Qt::Key_K);
+        QCOMPARE(index(), 0);
+
+        // The keys still work after a search: Enter hands the keyboard back, Escape too.
+        QTest::keyClick(window, Qt::Key_Slash);
+        auto *search = item(window->contentItem(), "searchField");
+        QVERIFY(search);
+        QTRY_VERIFY(search->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!search->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_J);
+        QCOMPARE(index(), 1);
+
+        // From the full-screen visualizer, a navigation key leaves it and moves the cursor.
+        QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+        QVERIFY(window->property("ambientActive").toBool());
+        QTest::keyClick(window, Qt::Key_J);
+        QVERIFY(!window->property("ambientActive").toBool());
+        QCOMPARE(index(), 2);
+
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
