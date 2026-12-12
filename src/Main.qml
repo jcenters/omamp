@@ -1,0 +1,1358 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: miniMode ? 440 : 1120
+    height: miniMode ? 132 : 720
+    minimumWidth: miniMode ? 360 : 760
+    minimumHeight: miniMode ? 120 : 500
+    visible: true
+    title: backend.hasTrack ? (backend.trackTitle + " — Omamp") : "Omamp"
+    color: theme.background
+
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    // Right contextual panel tab: 0 Now Playing, 1 Lyrics, 2 EQ, 3 Queue
+    property int drawerTab: 0
+    property bool drawerOpen: true
+    property bool miniMode: false
+    property var pendingTrackForPlaylist: null
+
+    readonly property bool typing: searchField.activeFocus || serviceDialog.opened
+                                || playlistDialog.opened || addToPlaylistPopup.opened
+
+    function serviceColor(svc) {
+        if (svc === "local") return theme.colors.blue || theme.accent
+        if (svc === "jellyfin") return theme.colors.magenta || theme.accent
+        if (svc === "plex") return theme.colors.yellow || theme.accent
+        if (svc === "navidrome") return theme.colors.cyan || theme.accent
+        if (svc === "spotify") return theme.colors.green || theme.accent
+        if (svc === "ytm") return theme.colors.red || theme.accent
+        if (svc === "soundcloud") return theme.colors.orange || theme.accent
+        return theme.accent
+    }
+
+    function serviceLabel(svc) {
+        if (svc === "local") return qsTr("Local")
+        if (svc === "jellyfin") return "Jellyfin"
+        if (svc === "plex") return "Plex"
+        if (svc === "navidrome") return "Navidrome"
+        if (svc === "spotify") return "Spotify"
+        if (svc === "ytm") return "YouTube Music"
+        if (svc === "soundcloud") return "SoundCloud"
+        return qsTr("All Music")
+    }
+
+    function activeServiceObject() {
+        for (let i = 0; i < backend.services.length; ++i) {
+            if (backend.services[i].service === backend.activeService)
+                return backend.services[i]
+        }
+        return null
+    }
+
+    // Keyboard-first Omarchy shortcuts (single-key bindings pause while typing).
+    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePlay() }
+    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: backend.nextTrack() }
+    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: backend.prevTrack() }
+    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: backend.toggleShuffle() }
+    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
+    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: backend.toggleMute() }
+    Shortcut { sequence: "E"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2 } }
+    Shortcut { sequence: "L"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 1 } }
+    Shortcut { sequence: "V"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 0 } }
+    Shortcut { sequence: "U"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 3 } }
+    Shortcut { sequence: "D"; enabled: !win.typing; onActivated: win.drawerOpen = !win.drawerOpen }
+    Shortcut { sequence: "W"; enabled: !win.typing; onActivated: win.miniMode = !win.miniMode }
+    Shortcut { sequence: "/"; enabled: !win.typing && !win.miniMode; onActivated: searchField.forceActiveFocus() }
+    Shortcut { sequence: "+"; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
+    Shortcut { sequence: "="; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
+    Shortcut { sequence: "-"; enabled: !win.typing; onActivated: backend.adjustVolume(-0.05) }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
+    Shortcut { sequence: "F1"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            // Main workspace (hidden cleanly in Mini Mode)
+            RowLayout {
+                visible: !win.miniMode
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                // ------------------------------------------------------------
+                // Left Navigation Rail: Sources + Mixed Playlists
+                // ------------------------------------------------------------
+                Rectangle {
+                    Layout.preferredWidth: 236
+                    Layout.fillHeight: true
+                    color: theme.colors.darker_background || theme.background
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 10
+
+                        // App wordmark + connect shortcut
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Rectangle {
+                                implicitWidth: 10
+                                implicitHeight: 10
+                                radius: 5
+                                color: theme.accent
+                            }
+
+                            Label {
+                                text: "OMAMP"
+                                font.pixelSize: 13
+                                font.bold: true
+                                font.letterSpacing: 1.4
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Label {
+                                visible: backend.busy
+                                text: qsTr("Syncing")
+                                font.pixelSize: 11
+                                color: theme.accent
+                            }
+                        }
+
+                        // Sources heading
+                        Label {
+                            text: qsTr("SOURCES")
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 1.0
+                            color: theme.colors.muted || theme.foreground
+                            Layout.topMargin: 4
+                        }
+
+                        // All Music item
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 34
+                            radius: Math.min(4, theme.radius)
+                            color: (backend.activeService === "all" && backend.activePlaylistId === "")
+                                   ? theme.colors.selection : "transparent"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                Rectangle {
+                                    implicitWidth: 7
+                                    implicitHeight: 7
+                                    radius: 4
+                                    color: theme.accent
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("All Music")
+                                    font.pixelSize: 13
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.selectService("all")
+                            }
+                        }
+
+                        // Service list (all 7 services)
+                        Repeater {
+                            model: backend.services
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool selected: backend.activeService === modelData.service
+                                                                 && backend.activePlaylistId === ""
+                                Layout.fillWidth: true
+                                implicitHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: selected ? theme.colors.selection : "transparent"
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 8
+
+                                    Rectangle {
+                                        implicitWidth: 7
+                                        implicitHeight: 7
+                                        radius: 4
+                                        color: modelData.connected
+                                               ? win.serviceColor(modelData.service)
+                                               : (theme.colors.muted || theme.foreground)
+                                        opacity: modelData.connected ? 1.0 : 0.45
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: win.serviceLabel(modelData.service)
+                                        font.pixelSize: 13
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        visible: modelData.track_count > 0
+                                        text: String(modelData.track_count)
+                                        font.pixelSize: 11
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+
+                                    Rectangle {
+                                        implicitWidth: 22
+                                        implicitHeight: 22
+                                        radius: Math.min(4, theme.radius)
+                                        color: cfgHover.hovered ? theme.colors.selection : "transparent"
+
+                                        HoverHandler { id: cfgHover }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: modelData.connected ? "⚙" : "+"
+                                            font.pixelSize: 13
+                                            color: theme.colors.dark_foreground || theme.foreground
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: serviceDialog.openFor(modelData.service, win.serviceLabel(modelData.service))
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 32
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.selectService(modelData.service)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: theme.colors.selection
+                        }
+
+                        // Mixed Playlists header
+                        RowLayout {
+                            Layout.fillWidth: true
+
+                            Label {
+                                text: qsTr("PLAYLISTS")
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 1.0
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                objectName: "newPlaylistButton"
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                radius: Math.min(4, theme.radius)
+                                color: plAddHover.hovered ? theme.colors.selection : "transparent"
+
+                                HoverHandler { id: plAddHover }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: "+"
+                                    font.pixelSize: 14
+                                    color: theme.colors.dark_foreground || theme.foreground
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: playlistDialog.open()
+                                }
+                            }
+                        }
+
+                        ListView {
+                            id: playlistList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            model: backend.playlists
+                            spacing: 2
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool selected: backend.activePlaylistId === modelData.id
+                                width: ListView.view.width
+                                height: 34
+                                radius: Math.min(4, theme.radius)
+                                color: selected ? theme.colors.selection : "transparent"
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 6
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.name
+                                        font.pixelSize: 13
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        text: String(modelData.track_count)
+                                        font.pixelSize: 11
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.openPlaylist(modelData.id)
+                                }
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: playlistList.count === 0
+                                text: qsTr("No playlists yet")
+                                font.pixelSize: 12
+                                color: theme.colors.muted || theme.foreground
+                            }
+                        }
+                    }
+                }
+
+                // Vertical hairline divider
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: theme.colors.selection
+                }
+
+                // ------------------------------------------------------------
+                // Center Library / Track List Pane
+                // ------------------------------------------------------------
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    // Top toolbar: title + search + actions + drawer tabs
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 56
+                        color: theme.background
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 16
+                            spacing: 10
+
+                            Label {
+                                objectName: "viewHeading"
+                                text: {
+                                    if (backend.activePlaylistId !== "") {
+                                        for (let i = 0; i < backend.playlists.length; ++i) {
+                                            if (backend.playlists[i].id === backend.activePlaylistId)
+                                                return backend.playlists[i].name
+                                        }
+                                    }
+                                    return win.serviceLabel(backend.activeService)
+                                }
+                                font.pixelSize: 18
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: qsTr("%Ln tracks", "", backend.tracks.length)
+                                font.pixelSize: 12
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            TextField {
+                                id: searchField
+                                objectName: "searchField"
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 320
+                                placeholderText: qsTr("Filter or press Enter to search service")
+                                text: backend.searchQuery
+                                onTextEdited: backend.setSearchQuery(text)
+                                onAccepted: backend.runRemoteSearch()
+                                Keys.onEscapePressed: focus = false
+                            }
+
+                            Button {
+                                visible: backend.activeService !== "all" && backend.activePlaylistId === ""
+                                text: backend.activeService === "local" ? qsTr("Add folder") : qsTr("Connect")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: serviceDialog.openFor(backend.activeService, win.serviceLabel(backend.activeService))
+                            }
+
+                            Button {
+                                visible: backend.activeService !== "all" && backend.activePlaylistId === ""
+                                text: qsTr("Sync")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.syncService(backend.activeService)
+                            }
+
+                            Button {
+                                visible: backend.activePlaylistId !== ""
+                                text: qsTr("Delete")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.deletePlaylist(backend.activePlaylistId)
+                            }
+
+                            // Drawer toggle
+                            Button {
+                                text: win.drawerOpen ? qsTr("Hide panel") : qsTr("Panel")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: win.drawerOpen = !win.drawerOpen
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 1
+                        color: theme.colors.selection
+                    }
+
+                    // Track list or empty state
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        ListView {
+                            id: trackList
+                            objectName: "trackList"
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            model: backend.tracks
+                            spacing: 2
+
+                            delegate: Rectangle {
+                                required property int index
+                                required property var modelData
+                                readonly property bool isCurrent: backend.trackId === modelData.id
+                                width: ListView.view.width
+                                height: 48
+                                radius: Math.min(4, theme.radius)
+                                color: isCurrent ? theme.colors.selection
+                                     : rowHover.hovered ? (theme.colors.lighter_background || theme.background)
+                                     : "transparent"
+
+                                HoverHandler { id: rowHover }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    Label {
+                                        Layout.preferredWidth: 26
+                                        horizontalAlignment: Text.AlignRight
+                                        font.pixelSize: 12
+                                        color: isCurrent ? theme.accent : (theme.colors.muted || theme.foreground)
+                                        text: isCurrent && backend.playing ? "▶" : String(index + 1)
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.title || ""
+                                            font.pixelSize: 13
+                                            font.bold: isCurrent
+                                            color: isCurrent ? theme.accent : theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: (modelData.artist || "") + (modelData.album ? " · " + modelData.album : "")
+                                            font.pixelSize: 11
+                                            color: theme.colors.dark_foreground || theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    // Service pill badge
+                                    Rectangle {
+                                        implicitWidth: svcText.implicitWidth + 12
+                                        implicitHeight: 20
+                                        radius: Math.min(4, theme.radius)
+                                        color: "transparent"
+                                        border.color: win.serviceColor(modelData.service)
+                                        border.width: 1
+
+                                        Label {
+                                            id: svcText
+                                            anchors.centerIn: parent
+                                            text: win.serviceLabel(modelData.service)
+                                            font.pixelSize: 10
+                                            color: win.serviceColor(modelData.service)
+                                        }
+                                    }
+
+                                    Label {
+                                        visible: (modelData.format || "") !== ""
+                                        Layout.preferredWidth: 46
+                                        horizontalAlignment: Text.AlignRight
+                                        font.pixelSize: 10
+                                        color: theme.colors.muted || theme.foreground
+                                        text: modelData.format || ""
+                                    }
+
+                                    Label {
+                                        Layout.preferredWidth: 44
+                                        horizontalAlignment: Text.AlignRight
+                                        font.pixelSize: 12
+                                        color: theme.colors.dark_foreground || theme.foreground
+                                        text: backend.formatDuration(Number(modelData.duration_ms || 0))
+                                    }
+
+                                    Button {
+                                        visible: rowHover.hovered || isCurrent
+                                        text: "+Q"
+                                        flat: true
+                                        implicitWidth: 34
+                                        implicitHeight: 28
+                                        padding: 0
+                                        Material.roundedScale: theme.radius
+                                        onClicked: backend.enqueueTrack(modelData)
+                                    }
+
+                                    Button {
+                                        visible: rowHover.hovered || isCurrent
+                                        text: "+P"
+                                        flat: true
+                                        implicitWidth: 34
+                                        implicitHeight: 28
+                                        padding: 0
+                                        Material.roundedScale: theme.radius
+                                        onClicked: {
+                                            win.pendingTrackForPlaylist = modelData
+                                            addToPlaylistPopup.open()
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 76
+                                    cursorShape: Qt.PointingHandCursor
+                                    onDoubleClicked: backend.playTrackIndex(index)
+                                    onClicked: trackList.currentIndex = index
+                                }
+                            }
+                        }
+
+                        // Empty state (never a blank void)
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            visible: trackList.count === 0
+                            spacing: 12
+                            width: Math.min(parent.width - 48, 380)
+
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 16
+                                font.bold: true
+                                text: backend.activePlaylistId !== ""
+                                      ? qsTr("This playlist is empty")
+                                      : qsTr("No tracks in %1").arg(win.serviceLabel(backend.activeService))
+                            }
+
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: theme.colors.dark_foreground || theme.foreground
+                                text: backend.activePlaylistId !== ""
+                                      ? qsTr("Add tracks from any service using +P to build a mixed playlist.")
+                                      : qsTr("Connect Jellyfin, Plex, Navidrome, Spotify, YouTube Music, SoundCloud, or add a local music folder.")
+                            }
+
+                            Button {
+                                id: emptyActionBtn
+                                Layout.alignment: Qt.AlignHCenter
+                                visible: backend.activePlaylistId === ""
+                                text: backend.activeService === "all" || backend.activeService === "local"
+                                      ? qsTr("Add music folder")
+                                      : qsTr("Connect %1").arg(win.serviceLabel(backend.activeService))
+                                highlighted: true
+                                Material.roundedScale: theme.radius
+                                onClicked: {
+                                    var target = backend.activeService === "all" ? "local" : backend.activeService
+                                    serviceDialog.openFor(target, win.serviceLabel(target))
+                                }
+                                contentItem: Label {
+                                    text: emptyActionBtn.text
+                                    font: emptyActionBtn.font
+                                    color: theme.accentForeground
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Vertical hairline divider before contextual panel
+                Rectangle {
+                    visible: win.drawerOpen
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: theme.colors.selection
+                }
+
+                // ------------------------------------------------------------
+                // Right Contextual Drawer: Now Playing, Lyrics, EQ, Queue
+                // ------------------------------------------------------------
+                Rectangle {
+                    visible: win.drawerOpen
+                    Layout.preferredWidth: 310
+                    Layout.fillHeight: true
+                    color: theme.colors.darker_background || theme.background
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        // Drawer tab strip
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 8
+                            spacing: 4
+
+                            Repeater {
+                                model: [
+                                    { label: qsTr("Now"), tab: 0 },
+                                    { label: qsTr("Lyrics"), tab: 1 },
+                                    { label: qsTr("EQ"), tab: 2 },
+                                    { label: qsTr("Queue"), tab: 3 }
+                                ]
+                                delegate: Button {
+                                    id: tabBtn
+                                    required property var modelData
+                                    readonly property bool active: win.drawerTab === modelData.tab
+                                    Layout.fillWidth: true
+                                    implicitHeight: 30
+                                    text: modelData.label
+                                    highlighted: active
+                                    flat: !active
+                                    Material.roundedScale: theme.radius
+                                    font.pixelSize: 12
+                                    onClicked: win.drawerTab = modelData.tab
+                                    contentItem: Label {
+                                        text: tabBtn.text
+                                        font: tabBtn.font
+                                        color: tabBtn.active ? theme.accentForeground : theme.foreground
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: theme.colors.selection
+                        }
+
+                        StackLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            currentIndex: win.drawerTab
+
+                            // Tab 0: Now Playing + Rust FFT Visualizer
+                            Item {
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 14
+                                    spacing: 12
+
+                                    // Cover art frame
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 220
+                                        radius: Math.min(4, theme.radius)
+                                        color: theme.colors.lighter_background || theme.background
+                                        border.color: theme.colors.selection
+                                        border.width: 1
+                                        clip: true
+
+                                        Image {
+                                            id: coverImg
+                                            anchors.fill: parent
+                                            source: backend.trackArtUrl
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            visible: status === Image.Ready
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: coverImg.status !== Image.Ready
+                                            text: "♪"
+                                            font.pixelSize: 56
+                                            color: theme.colors.muted || theme.foreground
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.hasTrack ? backend.trackTitle : qsTr("Nothing playing")
+                                        font.pixelSize: 16
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.hasTrack ? backend.trackArtist : qsTr("Pick a track or press Space")
+                                        font.pixelSize: 13
+                                        color: theme.colors.dark_foreground || theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.hasTrack
+                                        spacing: 8
+
+                                        Rectangle {
+                                            implicitWidth: npSvc.implicitWidth + 12
+                                            implicitHeight: 20
+                                            radius: Math.min(4, theme.radius)
+                                            color: "transparent"
+                                            border.color: win.serviceColor(backend.trackService)
+                                            border.width: 1
+
+                                            Label {
+                                                id: npSvc
+                                                anchors.centerIn: parent
+                                                text: win.serviceLabel(backend.trackService)
+                                                font.pixelSize: 10
+                                                color: win.serviceColor(backend.trackService)
+                                            }
+                                        }
+
+                                        Label {
+                                            font.pixelSize: 11
+                                            color: theme.colors.muted || theme.foreground
+                                            text: backend.trackFormat + (backend.trackBitrate > 0 ? " · " + backend.trackBitrate + " kbps" : "")
+                                        }
+                                    }
+
+                                    VisualizerCanvas {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        Layout.minimumHeight: 100
+                                    }
+                                }
+                            }
+
+                            // Tab 1: Synced Lyrics (LRCLIB + local .lrc)
+                            Item {
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            font.pixelSize: 11
+                                            color: theme.colors.muted || theme.foreground
+                                            text: backend.lyricsSource !== ""
+                                                  ? qsTr("Source: %1").arg(backend.lyricsSource)
+                                                  : qsTr("Synced lyrics (LRCLIB / .lrc)")
+                                        }
+                                        Button {
+                                            text: qsTr("Refresh")
+                                            flat: true
+                                            Material.roundedScale: theme.radius
+                                            onClicked: backend.fetchLyricsForCurrent()
+                                        }
+                                    }
+
+                                    ListView {
+                                        id: lyricsList
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        model: backend.lyricsLines
+                                        spacing: 8
+                                        currentIndex: backend.activeLyricsIndex
+
+                                        onCurrentIndexChanged: {
+                                            if (currentIndex >= 0)
+                                                positionViewAtIndex(currentIndex, ListView.Center)
+                                        }
+
+                                        delegate: Label {
+                                            required property int index
+                                            required property var modelData
+                                            readonly property bool activeLine: index === backend.activeLyricsIndex
+                                            width: ListView.view.width
+                                            text: modelData.text || ""
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: activeLine ? 15 : 13
+                                            font.bold: activeLine
+                                            color: activeLine ? theme.accent : (theme.colors.dark_foreground || theme.foreground)
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: lyricsList.count === 0
+                                            width: parent.width - 24
+                                            horizontalAlignment: Text.AlignHCenter
+                                            wrapMode: Text.Wrap
+                                            color: theme.colors.muted || theme.foreground
+                                            text: qsTr("No lyrics loaded for this track.")
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Tab 2: 10-Band Rust DSP Equalizer
+                            EqualizerPanel {}
+
+                            // Tab 3: Queue
+                            Item {
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            font.pixelSize: 12
+                                            color: theme.colors.muted || theme.foreground
+                                            text: qsTr("%Ln queued", "", backend.queue.length)
+                                        }
+                                        Button {
+                                            text: qsTr("Clear")
+                                            flat: true
+                                            Material.roundedScale: theme.radius
+                                            onClicked: backend.clearQueue()
+                                        }
+                                    }
+
+                                    ListView {
+                                        id: queueList
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        model: backend.queue
+                                        spacing: 2
+
+                                        delegate: Rectangle {
+                                            required property int index
+                                            required property var modelData
+                                            readonly property bool active: index === backend.queueIndex
+                                            width: ListView.view.width
+                                            height: 42
+                                            radius: Math.min(4, theme.radius)
+                                            color: active ? theme.colors.selection : "transparent"
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8
+                                                anchors.rightMargin: 4
+                                                spacing: 6
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 1
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.title || ""
+                                                        font.pixelSize: 12
+                                                        font.bold: active
+                                                        color: active ? theme.accent : theme.foreground
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.artist || ""
+                                                        font.pixelSize: 10
+                                                        color: theme.colors.muted || theme.foreground
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+
+                                                Button {
+                                                    text: "×"
+                                                    flat: true
+                                                    implicitWidth: 26
+                                                    implicitHeight: 26
+                                                    padding: 0
+                                                    Material.roundedScale: theme.radius
+                                                    onClicked: backend.removeQueueIndex(index)
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                anchors.rightMargin: 30
+                                                cursorShape: Qt.PointingHandCursor
+                                                onDoubleClicked: backend.playQueueIndex(index)
+                                            }
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: queueList.count === 0
+                                            text: qsTr("Queue is empty")
+                                            color: theme.colors.muted || theme.foreground
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Horizontal hairline above transport bar
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: theme.colors.selection
+            }
+
+            // ----------------------------------------------------------------
+            // Bottom Transport Bar (also serves as the full Mini Mode UI)
+            // ----------------------------------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: win.miniMode ? 124 : 96
+                color: theme.colors.darker_background || theme.background
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    anchors.topMargin: 8
+                    anchors.bottomMargin: 8
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        // Now playing mini block
+                        RowLayout {
+                            Layout.preferredWidth: win.miniMode ? 160 : 250
+                            Layout.fillWidth: win.miniMode
+                            spacing: 10
+
+                            Rectangle {
+                                implicitWidth: 42
+                                implicitHeight: 42
+                                radius: Math.min(4, theme.radius)
+                                color: theme.colors.lighter_background || theme.background
+                                border.color: theme.colors.selection
+                                clip: true
+
+                                Image {
+                                    id: miniArt
+                                    anchors.fill: parent
+                                    source: backend.trackArtUrl
+                                    fillMode: Image.PreserveAspectCrop
+                                    visible: status === Image.Ready
+                                }
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: miniArt.status !== Image.Ready
+                                    text: "♪"
+                                    color: theme.colors.muted || theme.foreground
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack ? backend.trackTitle : qsTr("Omamp")
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.hasTrack ? backend.trackArtist : (backend.statusMessage || qsTr("Ready"))
+                                    font.pixelSize: 11
+                                    color: theme.colors.dark_foreground || theme.foreground
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        // Transport controls (keep L-to-R media button order in RTL too)
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            spacing: 4
+                            LayoutMirroring.enabled: false
+                            LayoutMirroring.childrenInherit: true
+
+                            Button {
+                                visible: !win.miniMode
+                                text: "⇄"
+                                flat: true
+                                implicitWidth: 34
+                                implicitHeight: 34
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.toggleShuffle()
+                                contentItem: Label {
+                                    text: "⇄"
+                                    color: backend.shuffle ? theme.accent : (theme.colors.muted || theme.foreground)
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            Button {
+                                text: "⏮"
+                                flat: true
+                                implicitWidth: 36
+                                implicitHeight: 36
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.prevTrack()
+                            }
+
+                            Button {
+                                id: playButton
+                                objectName: "playButton"
+                                text: backend.playing ? "⏸" : "▶"
+                                highlighted: true
+                                implicitWidth: 42
+                                implicitHeight: 36
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                focusPolicy: Qt.NoFocus
+                                onClicked: backend.togglePlay()
+                                contentItem: Label {
+                                    text: playButton.text
+                                    font.pixelSize: 16
+                                    color: theme.accentForeground
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            Button {
+                                text: "⏭"
+                                flat: true
+                                implicitWidth: 36
+                                implicitHeight: 36
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.nextTrack()
+                            }
+
+                            Button {
+                                visible: !win.miniMode
+                                text: backend.repeatMode === "one" ? "↻1" : "↻"
+                                flat: true
+                                implicitWidth: 34
+                                implicitHeight: 34
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.cycleRepeat()
+                                contentItem: Label {
+                                    text: backend.repeatMode === "one" ? "↻1" : "↻"
+                                    color: backend.repeatMode !== "off" ? theme.accent : (theme.colors.muted || theme.foreground)
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillWidth: !win.miniMode }
+
+                        // Volume + Mini Mode + Help
+                        RowLayout {
+                            spacing: 6
+
+                            Button {
+                                text: backend.muted || backend.volume <= 0.01 ? "✕" : "♪"
+                                flat: true
+                                implicitWidth: 30
+                                implicitHeight: 30
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.toggleMute()
+                            }
+
+                            Slider {
+                                visible: !win.miniMode
+                                Layout.preferredWidth: 100
+                                from: 0
+                                to: 1
+                                value: backend.muted ? 0 : backend.volume
+                                onMoved: backend.setVolume(value)
+                            }
+
+                            Button {
+                                objectName: "miniModeButton"
+                                text: win.miniMode ? "⤢" : "⤡"
+                                flat: true
+                                implicitWidth: 30
+                                implicitHeight: 30
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: win.miniMode = !win.miniMode
+                            }
+
+                            Button {
+                                visible: !win.miniMode
+                                text: "?"
+                                flat: true
+                                implicitWidth: 30
+                                implicitHeight: 30
+                                padding: 0
+                                Material.roundedScale: theme.radius
+                                onClicked: helpPopup.opened ? helpPopup.close() : helpPopup.open()
+                            }
+                        }
+                    }
+
+                    // Seek timeline row
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            Layout.preferredWidth: 40
+                            font.pixelSize: 11
+                            color: theme.colors.muted || theme.foreground
+                            text: backend.formatDuration(backend.positionMs)
+                        }
+
+                        Slider {
+                            Layout.fillWidth: true
+                            implicitHeight: 24
+                            from: 0
+                            to: Math.max(1, backend.durationMs)
+                            value: Math.min(backend.positionMs, Math.max(1, backend.durationMs))
+                            enabled: backend.hasTrack && backend.durationMs > 0
+                            onMoved: backend.seekMs(Math.round(value))
+                        }
+
+                        Label {
+                            Layout.preferredWidth: 40
+                            horizontalAlignment: Text.AlignRight
+                            font.pixelSize: 11
+                            color: theme.colors.muted || theme.foreground
+                            text: backend.formatDuration(backend.durationMs)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Dialogs & Popups
+    // ------------------------------------------------------------------------
+    ServiceDialog {
+        id: serviceDialog
+    }
+
+    Dialog {
+        id: playlistDialog
+        objectName: "playlistDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("New mixed playlist")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            border.width: 1
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            playlistNameField.text = ""
+            playlistNameField.forceActiveFocus()
+        }
+        onAccepted: {
+            if (playlistNameField.text.trim() !== "")
+                backend.createPlaylist(playlistNameField.text.trim())
+        }
+
+        TextField {
+            id: playlistNameField
+            implicitWidth: 320
+            placeholderText: qsTr("Playlist name")
+            onAccepted: playlistDialog.accept()
+        }
+    }
+
+    Popup {
+        id: addToPlaylistPopup
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 16
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            implicitWidth: 280
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                text: qsTr("Add to playlist")
+                font.pixelSize: 14
+                font.bold: true
+            }
+
+            Repeater {
+                model: backend.playlists
+                delegate: Button {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    onClicked: {
+                        if (win.pendingTrackForPlaylist)
+                            backend.addTrackToPlaylist(modelData.id, win.pendingTrackForPlaylist)
+                        addToPlaylistPopup.close()
+                    }
+                }
+            }
+
+            Label {
+                visible: backend.playlists.length === 0
+                text: qsTr("Create a playlist first using + in the sidebar.")
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+            }
+        }
+    }
+
+    Popup {
+        id: helpPopup
+        objectName: "help"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 24
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                text: qsTr("Keyboard shortcuts")
+                font.pixelSize: 15
+                font.bold: true
+                Layout.bottomMargin: 4
+            }
+
+            Repeater {
+                model: [
+                    { keys: "Space", action: qsTr("Play or pause") },
+                    { keys: "N / P", action: qsTr("Next or previous track") },
+                    { keys: "S / R", action: qsTr("Toggle shuffle or repeat") },
+                    { keys: "+ / - / M", action: qsTr("Volume up, down, or mute") },
+                    { keys: "/", action: qsTr("Focus search") },
+                    { keys: "V / L / E / U", action: qsTr("Now Playing, Lyrics, EQ, or Queue") },
+                    { keys: "D / W", action: qsTr("Toggle side panel or mini mode") },
+                    { keys: "? / F1", action: qsTr("Show or hide shortcuts") },
+                    { keys: "Q / Ctrl+Q", action: qsTr("Quit") }
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    spacing: 24
+
+                    Label {
+                        Layout.preferredWidth: 96
+                        text: modelData.keys
+                        color: theme.accent
+                        font.bold: true
+                    }
+                    Label { text: modelData.action }
+                }
+            }
+        }
+    }
+}

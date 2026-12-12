@@ -1,0 +1,159 @@
+// omamp — Omarchy-native multi-service music player (Rust core + Qt Quick UI).
+
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeySequence>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QUrl>
+#include <cstdio>
+
+#include "backend.h"
+#include "mpris.h"
+#include "omamp_ffi.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+int runCli(int argc, char *argv[]) {
+    const QString cmd = QString::fromLocal8Bit(argv[1]);
+    if (cmd == QStringLiteral("--help") || cmd == QStringLiteral("-h")) {
+        std::printf("omamp — Omarchy music player\n\n"
+                    "Usage:\n"
+                    "  omamp [open] [path]     Launch the desktop player\n"
+                    "  omamp status [--json]   Print current playback status\n"
+                    "  omamp play|pause|toggle Control playback\n"
+                    "  omamp next|prev|stop    Skip or stop playback\n"
+                    "  omamp volume <0-100>    Set volume percentage\n"
+                    "  omamp mute              Toggle mute\n"
+                    "  omamp raise             Focus the Omamp window\n"
+                    "  omamp --version         Print version\n");
+        return 0;
+    }
+    if (cmd == QStringLiteral("--version") || cmd == QStringLiteral("-v")) {
+        std::printf("omamp 0.1.0\n");
+        return 0;
+    }
+
+    QJsonObject req;
+    if (cmd == QStringLiteral("status") || cmd == QStringLiteral("play") || cmd == QStringLiteral("pause")
+        || cmd == QStringLiteral("toggle") || cmd == QStringLiteral("next") || cmd == QStringLiteral("prev")
+        || cmd == QStringLiteral("stop") || cmd == QStringLiteral("mute") || cmd == QStringLiteral("raise")) {
+        req.insert(QStringLiteral("op"), cmd);
+    } else if (cmd == QStringLiteral("volume") && argc >= 3) {
+        const double pct = QString::fromLocal8Bit(argv[2]).toDouble();
+        req.insert(QStringLiteral("op"), QStringLiteral("volume"));
+        req.insert(QStringLiteral("value"), std::clamp(pct / 100.0, 0.0, 1.0));
+    } else {
+        return -1;
+    }
+
+    const QByteArray payload = QJsonDocument(req).toJson(QJsonDocument::Compact);
+    char *raw = omamp_ipc_call(payload.constData());
+    if (!raw) {
+        std::fprintf(stderr, "No response from omamp\n");
+        return 1;
+    }
+    const QByteArray bytes(raw);
+    omamp_string_free(raw);
+    const QJsonObject reply = QJsonDocument::fromJson(bytes).object();
+    const bool ok = reply.value(QStringLiteral("ok")).toBool();
+    std::printf("%s\n", bytes.constData());
+    return ok ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char *argv[]) {
+    if (argc >= 2) {
+        const QString arg1 = QString::fromLocal8Bit(argv[1]);
+        if (arg1 != QStringLiteral("open") && !QFileInfo::exists(arg1)) {
+            const int cliResult = runCli(argc, argv);
+            if (cliResult >= 0)
+                return cliResult;
+        }
+    }
+
+    QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("omamp"));
+    app.setApplicationVersion(QStringLiteral("0.1.0"));
+
+    // Matches the window to omamp.desktop, so the compositor (Wayland app_id)
+    // and the launcher pick up the installed icon.
+    app.setDesktopFileName(QStringLiteral("omamp"));
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omamp"), QIcon(QStringLiteral(":/omamp.svg"))));
+
+    QQuickStyle::setStyle(QStringLiteral("Material"));
+
+    Translator translator;
+    app.installTranslator(&translator);
+
+    Theme theme;
+    const bool lookMode = !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
+    Backend backend({}, !lookMode, !lookMode);
+    MprisService mpris(&backend);
+
+    // Optional path passed on command line: index/play immediately.
+    for (int i = 1; i < argc; ++i) {
+        const QString p = QString::fromLocal8Bit(argv[i]);
+        if (p != QStringLiteral("open") && QFileInfo::exists(p))
+            backend.addLocalFolder(QFileInfo(p).absoluteFilePath());
+    }
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+    engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+    if (engine.rootObjects().isEmpty())
+        return 1;
+
+    auto raiseWindow = [&engine] {
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+            window->show();
+            window->raise();
+            window->requestActivate();
+        }
+    };
+    QObject::connect(&backend, &Backend::raiseWindowRequested, &app, raiseWindow);
+    QObject::connect(&mpris, &MprisService::raiseRequested, &app, raiseWindow);
+    QObject::connect(&mpris, &MprisService::quitRequested, &app, &QCoreApplication::quit);
+
+    // `omarchy agent look app` runs the app offscreen with these set, to see
+    // the window without a display.
+    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+        const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
+            window->resize(size[0].toInt(), size[1].toInt());
+        const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
+        for (int i = 0; i < keys.size(); ++i) {
+            QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
+                for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
+                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
+                        && shortcut->property("enabled").toBool()
+                        && QKeySequence(shortcut->property("sequence").toString()) == key) {
+                        QMetaObject::invokeMethod(shortcut, "activated");
+                        break;
+                    }
+                }
+            });
+        }
+        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
+        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
+            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
+                window->grabWindow().save(shot);
+            QCoreApplication::quit();
+        });
+    }
+
+    return app.exec();
+}

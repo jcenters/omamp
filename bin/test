@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+
+# Run both Rust core unit tests and Qt offscreen tests.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+PATH="$HOME/.cargo/bin:$PATH" cargo test --manifest-path "$root/rust/Cargo.toml"
+"$root/bin/build"
+QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

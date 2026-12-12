@@ -1,0 +1,649 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::model::{EqSettings, Playlist, ServiceConfig, ServiceKind, Track};
+
+pub struct Database {
+    conn: Connection,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create db dir: {e}"))?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("open sqlite: {e}"))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS local_folders (
+                path TEXT PRIMARY KEY,
+                added_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tracks (
+                id TEXT PRIMARY KEY,
+                service TEXT NOT NULL,
+                service_track_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                track_number INTEGER,
+                year INTEGER,
+                art_url TEXT NOT NULL,
+                stream_ref TEXT NOT NULL,
+                bitrate_kbps INTEGER,
+                sample_rate_hz INTEGER,
+                format TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tracks_service ON tracks(service);
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_items (
+                playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                PRIMARY KEY (playlist_id, position)
+            );
+
+            CREATE TABLE IF NOT EXISTS service_configs (
+                service TEXT PRIMARY KEY,
+                server_url TEXT NOT NULL,
+                username TEXT NOT NULL,
+                token TEXT NOT NULL,
+                extra_json TEXT NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| format!("init schema: {e}"))?;
+
+        Ok(Self { conn })
+    }
+
+    pub fn default_path() -> PathBuf {
+        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("omamp").join("omamp.db")
+    }
+
+    fn now_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| format!("save setting: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_eq(&self) -> EqSettings {
+        self.get_setting("eq")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_eq(&self, eq: &EqSettings) -> Result<(), String> {
+        let json = serde_json::to_string(eq).map_err(|e| e.to_string())?;
+        self.set_setting("eq", &json)
+    }
+
+    pub fn list_local_folders(&self) -> Vec<String> {
+        let mut stmt = match self
+            .conn
+            .prepare("SELECT path FROM local_folders ORDER BY added_at ASC")
+        {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn add_local_folder(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO local_folders (path, added_at) VALUES (?1, ?2)",
+                params![path, Self::now_secs()],
+            )
+            .map_err(|e| format!("add folder: {e}"))?;
+        Ok(())
+    }
+
+    pub fn remove_local_folder(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM local_folders WHERE path = ?1", [path])
+            .map_err(|e| format!("remove folder: {e}"))?;
+        let prefix = if path.ends_with('/') {
+            format!("{path}%")
+        } else {
+            format!("{path}/%")
+        };
+        self.conn
+            .execute(
+                "DELETE FROM tracks WHERE service = 'local' AND (stream_ref = ?1 OR stream_ref LIKE ?2)",
+                params![path, prefix],
+            )
+            .map_err(|e| format!("remove folder tracks: {e}"))?;
+        Ok(())
+    }
+
+    pub fn upsert_tracks(&mut self, tracks: &[Track]) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let now = Self::now_secs();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO tracks (
+                        id, service, service_track_id, title, artist, album,
+                        duration_ms, track_number, year, art_url, stream_ref,
+                        bitrate_kbps, sample_rate_hz, format, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        artist = excluded.artist,
+                        album = excluded.album,
+                        duration_ms = excluded.duration_ms,
+                        track_number = excluded.track_number,
+                        year = excluded.year,
+                        art_url = excluded.art_url,
+                        stream_ref = excluded.stream_ref,
+                        bitrate_kbps = excluded.bitrate_kbps,
+                        sample_rate_hz = excluded.sample_rate_hz,
+                        format = excluded.format,
+                        updated_at = excluded.updated_at",
+                )
+                .map_err(|e| e.to_string())?;
+
+            for t in tracks {
+                stmt.execute(params![
+                    t.id,
+                    t.service.as_str(),
+                    t.service_track_id,
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.duration_ms as i64,
+                    t.track_number.map(|v| v as i64),
+                    t.year.map(|v| v as i64),
+                    t.art_url,
+                    t.stream_ref,
+                    t.bitrate_kbps.map(|v| v as i64),
+                    t.sample_rate_hz.map(|v| v as i64),
+                    t.format,
+                    now
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn replace_service_tracks(
+        &mut self,
+        service: ServiceKind,
+        tracks: &[Track],
+    ) -> Result<(), String> {
+        let keep: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        self.upsert_tracks(tracks)?;
+        // Delete stale tracks for this service not in playlists.
+        let existing: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM tracks WHERE service = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([service.as_str()], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+        for id in existing {
+            if !keep.contains(id.as_str()) {
+                let _ = self.conn.execute(
+                    "DELETE FROM tracks WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE track_id = ?1)",
+                    [id],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn query_tracks(&self, service: Option<ServiceKind>, search: &str) -> Vec<Track> {
+        let q = search.trim().to_ascii_lowercase();
+        let like = format!("%{q}%");
+
+        let sql = match (service, q.is_empty()) {
+            (Some(_), true) => {
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks WHERE service = ?1
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+            (Some(_), false) => {
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks WHERE service = ?1
+                   AND (LOWER(title) LIKE ?2 OR LOWER(artist) LIKE ?2 OR LOWER(album) LIKE ?2)
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+            (None, true) => {
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+            (None, false) => {
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks
+                 WHERE LOWER(title) LIKE ?1 OR LOWER(artist) LIKE ?1 OR LOWER(album) LIKE ?1
+                 ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
+                 LIMIT 2000"
+            }
+        };
+
+        let mut stmt = match self.conn.prepare(sql) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Track> {
+            let svc_str: String = r.get(1)?;
+            Ok(Track {
+                id: r.get(0)?,
+                service: ServiceKind::from_str_loose(&svc_str).unwrap_or(ServiceKind::Local),
+                service_track_id: r.get(2)?,
+                title: r.get(3)?,
+                artist: r.get(4)?,
+                album: r.get(5)?,
+                duration_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                track_number: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
+                year: r.get::<_, Option<i64>>(8)?.map(|v| v.max(0) as u32),
+                art_url: r.get(9)?,
+                stream_ref: r.get(10)?,
+                bitrate_kbps: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u32),
+                sample_rate_hz: r.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u32),
+                format: r.get(13)?,
+            })
+        };
+
+        let rows = match (service, q.is_empty()) {
+            (Some(s), true) => stmt.query_map([s.as_str()], mapper),
+            (Some(s), false) => stmt.query_map(params![s.as_str(), like], mapper),
+            (None, true) => stmt.query_map([], mapper),
+            (None, false) => stmt.query_map([like], mapper),
+        };
+
+        rows.ok()
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn count_tracks(&self, service: ServiceKind) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE service = ?1",
+                [service.as_str()],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    pub fn get_track(&self, id: &str) -> Option<Track> {
+        self.conn
+            .query_row(
+                "SELECT id, service, service_track_id, title, artist, album, duration_ms,
+                        track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
+                 FROM tracks WHERE id = ?1",
+                [id],
+                |r| {
+                    let svc_str: String = r.get(1)?;
+                    Ok(Track {
+                        id: r.get(0)?,
+                        service: ServiceKind::from_str_loose(&svc_str).unwrap_or(ServiceKind::Local),
+                        service_track_id: r.get(2)?,
+                        title: r.get(3)?,
+                        artist: r.get(4)?,
+                        album: r.get(5)?,
+                        duration_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                        track_number: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
+                        year: r.get::<_, Option<i64>>(8)?.map(|v| v.max(0) as u32),
+                        art_url: r.get(9)?,
+                        stream_ref: r.get(10)?,
+                        bitrate_kbps: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u32),
+                        sample_rate_hz: r.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u32),
+                        format: r.get(13)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn list_playlists(&self) -> Vec<Playlist> {
+        let mut stmt = match self
+            .conn
+            .prepare("SELECT id, name, updated_at FROM playlists ORDER BY LOWER(name)")
+        {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let raw: Vec<(String, String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .ok()
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+
+        raw.into_iter()
+            .map(|(id, name, updated_at)| {
+                let tracks = self.playlist_tracks(&id);
+                let mut services = Vec::new();
+                for t in &tracks {
+                    if !services.contains(&t.service) {
+                        services.push(t.service);
+                    }
+                }
+                Playlist {
+                    id,
+                    name,
+                    track_count: tracks.len(),
+                    services,
+                    updated_at,
+                }
+            })
+            .collect()
+    }
+
+    pub fn create_playlist(&self, name: &str) -> Result<Playlist, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty".into());
+        }
+        let now = Self::now_secs();
+        let rand_part: u32 = rand::random();
+        let id = format!("pl-{now}-{rand_part:08x}");
+        self.conn
+            .execute(
+                "INSERT INTO playlists (id, name, updated_at) VALUES (?1, ?2, ?3)",
+                params![id, trimmed, now],
+            )
+            .map_err(|e| format!("create playlist: {e}"))?;
+        Ok(Playlist {
+            id,
+            name: trimmed.to_string(),
+            track_count: 0,
+            services: Vec::new(),
+            updated_at: now,
+        })
+    }
+
+    pub fn rename_playlist(&self, id: &str, name: &str) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty".into());
+        }
+        self.conn
+            .execute(
+                "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![trimmed, Self::now_secs(), id],
+            )
+            .map_err(|e| format!("rename playlist: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM playlists WHERE id = ?1", [id])
+            .map_err(|e| format!("delete playlist: {e}"))?;
+        Ok(())
+    }
+
+    pub fn add_track_to_playlist(&mut self, playlist_id: &str, track: &Track) -> Result<(), String> {
+        self.upsert_tracks(std::slice::from_ref(track))?;
+        let next_pos: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_items WHERE playlist_id = ?1",
+                [playlist_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        self.conn
+            .execute(
+                "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                params![playlist_id, next_pos, track.id],
+            )
+            .map_err(|e| format!("add track to playlist: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![Self::now_secs(), playlist_id],
+            )
+            .ok();
+        Ok(())
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: &str, position: usize) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM playlist_items WHERE playlist_id = ?1 AND position = ?2",
+                params![playlist_id, position as i64],
+            )
+            .map_err(|e| format!("remove playlist item: {e}"))?;
+        // Compact positions cleanly.
+        let ids: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([playlist_id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+        self.conn
+            .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [playlist_id])
+            .map_err(|e| e.to_string())?;
+        for (i, tid) in ids.iter().enumerate() {
+            self.conn
+                .execute(
+                    "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                    params![playlist_id, i as i64, tid],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn playlist_tracks(&self, playlist_id: &str) -> Vec<Track> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT t.id, t.service, t.service_track_id, t.title, t.artist, t.album, t.duration_ms,
+                    t.track_number, t.year, t.art_url, t.stream_ref, t.bitrate_kbps, t.sample_rate_hz, t.format
+             FROM playlist_items pi
+             JOIN tracks t ON t.id = pi.track_id
+             WHERE pi.playlist_id = ?1
+             ORDER BY pi.position ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map([playlist_id], |r| {
+            let svc_str: String = r.get(1)?;
+            Ok(Track {
+                id: r.get(0)?,
+                service: ServiceKind::from_str_loose(&svc_str).unwrap_or(ServiceKind::Local),
+                service_track_id: r.get(2)?,
+                title: r.get(3)?,
+                artist: r.get(4)?,
+                album: r.get(5)?,
+                duration_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                track_number: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
+                year: r.get::<_, Option<i64>>(8)?.map(|v| v.max(0) as u32),
+                art_url: r.get(9)?,
+                stream_ref: r.get(10)?,
+                bitrate_kbps: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u32),
+                sample_rate_hz: r.get::<_, Option<i64>>(12)?.map(|v| v.max(0) as u32),
+                format: r.get(13)?,
+            })
+        })
+        .ok()
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn save_service_config(&self, cfg: &ServiceConfig) -> Result<(), String> {
+        let extra = serde_json::to_string(&cfg.extra).unwrap_or_else(|_| "{}".to_string());
+        self.conn
+            .execute(
+                "INSERT INTO service_configs (service, server_url, username, token, extra_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(service) DO UPDATE SET
+                   server_url = excluded.server_url,
+                   username = excluded.username,
+                   token = excluded.token,
+                   extra_json = excluded.extra_json",
+                params![
+                    cfg.service.as_str(),
+                    cfg.server_url,
+                    cfg.username,
+                    cfg.token,
+                    extra
+                ],
+            )
+            .map_err(|e| format!("save service config: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_service_config(&self, service: ServiceKind) -> Option<ServiceConfig> {
+        self.conn
+            .query_row(
+                "SELECT server_url, username, token, extra_json FROM service_configs WHERE service = ?1",
+                [service.as_str()],
+                |r| {
+                    let extra_str: String = r.get(3)?;
+                    Ok(ServiceConfig {
+                        service,
+                        server_url: r.get(0)?,
+                        username: r.get(1)?,
+                        token: r.get(2)?,
+                        extra: serde_json::from_str(&extra_str).unwrap_or(serde_json::json!({})),
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn delete_service_config(&self, service: ServiceKind) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM service_configs WHERE service = ?1",
+                [service.as_str()],
+            )
+            .map_err(|e| format!("delete service config: {e}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn mixed_playlist_persists_across_services() {
+        let dir = tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("test.db")).unwrap();
+
+        let pl = db.create_playlist("Night Drive").unwrap();
+        let t1 = Track {
+            id: Track::make_id(ServiceKind::Jellyfin, "jf1"),
+            service: ServiceKind::Jellyfin,
+            service_track_id: "jf1".into(),
+            title: "Resonance".into(),
+            artist: "HOME".into(),
+            album: "Odyssey".into(),
+            duration_ms: 212_000,
+            track_number: Some(8),
+            year: Some(2014),
+            art_url: String::new(),
+            stream_ref: "http://example.invalid/stream/jf1".into(),
+            bitrate_kbps: Some(320),
+            sample_rate_hz: Some(44100),
+            format: "FLAC".into(),
+        };
+        let t2 = Track {
+            id: Track::make_id(ServiceKind::Plex, "px2"),
+            service: ServiceKind::Plex,
+            service_track_id: "px2".into(),
+            title: "Nightcall".into(),
+            artist: "Kavinsky".into(),
+            album: "OutRun".into(),
+            duration_ms: 258_000,
+            track_number: Some(4),
+            year: Some(2010),
+            art_url: String::new(),
+            stream_ref: "http://example.invalid/stream/px2".into(),
+            bitrate_kbps: Some(320),
+            sample_rate_hz: Some(44100),
+            format: "MP3".into(),
+        };
+        db.add_track_to_playlist(&pl.id, &t1).unwrap();
+        db.add_track_to_playlist(&pl.id, &t2).unwrap();
+
+        let lists = db.list_playlists();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].track_count, 2);
+        assert_eq!(lists[0].services, vec![ServiceKind::Jellyfin, ServiceKind::Plex]);
+
+        let tracks = db.playlist_tracks(&pl.id);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "Resonance");
+        assert_eq!(tracks[1].title, "Nightcall");
+    }
+}

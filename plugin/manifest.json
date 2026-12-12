@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "josh.omamp",
+  "name": "Omamp",
+  "version": "1.0.0",
+  "author": "josh",
+  "description": "Now playing and playback controls for Omamp",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Omamp",
+    "description": "Now playing and playback controls for Omamp",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

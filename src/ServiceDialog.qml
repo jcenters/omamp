@@ -1,0 +1,275 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+// Unified connection dialog for all 7 Omamp music sources.
+Dialog {
+    id: root
+    objectName: "serviceDialog"
+    anchors.centerIn: Overlay.overlay
+    modal: true
+    focus: true
+    title: qsTr("Connect %1").arg(serviceDisplayName)
+    Material.roundedScale: theme.radius
+
+    property string serviceKey: "jellyfin"
+    property string serviceDisplayName: "Jellyfin"
+
+    function openFor(key, displayName) {
+        serviceKey = key
+        serviceDisplayName = displayName
+        urlField.text = ""
+        userField.text = ""
+        passField.text = ""
+        tokenField.text = ""
+        extraField.text = ""
+
+        for (let i = 0; i < backend.services.length; ++i) {
+            const s = backend.services[i]
+            if (s.service === key) {
+                urlField.text = s.server_url || ""
+                userField.text = s.username || ""
+                break
+            }
+        }
+        open()
+    }
+
+    onOpened: {
+        if (serviceKey === "jellyfin" || serviceKey === "plex" || serviceKey === "navidrome")
+            urlField.forceActiveFocus()
+        else if (serviceKey === "local")
+            folderField.forceActiveFocus()
+        else
+            tokenField.forceActiveFocus()
+    }
+
+    background: Rectangle {
+        color: theme.background
+        border.color: theme.colors.selection
+        border.width: 1
+        radius: theme.radius
+    }
+
+    ColumnLayout {
+        implicitWidth: 420
+        spacing: 12
+        LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        // Local music folders
+        ColumnLayout {
+            visible: root.serviceKey === "local"
+            Layout.fillWidth: true
+            spacing: 8
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.dark_foreground || theme.foreground
+                text: qsTr("Add local folders containing MP3, FLAC, M4A, Opus, OGG, or WAV files.")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: folderField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Folder path (e.g. ~/Music)")
+                    onAccepted: {
+                        if (text.trim() !== "") {
+                            backend.addLocalFolder(text.trim())
+                            text = ""
+                        }
+                    }
+                }
+
+                Button {
+                    text: qsTr("Browse")
+                    Material.roundedScale: theme.radius
+                    onClicked: backend.chooseLocalFolder()
+                }
+            }
+
+            Repeater {
+                model: backend.localFolders
+                delegate: RowLayout {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData
+                        elide: Text.ElideMiddle
+                        font.pixelSize: 12
+                    }
+                    Button {
+                        text: qsTr("Remove")
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        onClicked: backend.removeLocalFolder(modelData)
+                    }
+                }
+            }
+        }
+
+        // Server URL (Jellyfin, Plex, Navidrome)
+        TextField {
+            id: urlField
+            visible: root.serviceKey === "jellyfin" || root.serviceKey === "plex" || root.serviceKey === "navidrome"
+            Layout.fillWidth: true
+            placeholderText: root.serviceKey === "jellyfin" ? qsTr("Server URL (e.g. http://192.168.1.101:8096)")
+                           : root.serviceKey === "plex" ? qsTr("Server URL (e.g. http://192.168.1.101:32400)")
+                           : qsTr("Server URL (e.g. https://music.example.com)")
+        }
+
+        // Username (Jellyfin, Navidrome)
+        TextField {
+            id: userField
+            visible: root.serviceKey === "jellyfin" || root.serviceKey === "navidrome"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Username")
+        }
+
+        // Password (Jellyfin, Navidrome)
+        TextField {
+            id: passField
+            visible: root.serviceKey === "jellyfin" || root.serviceKey === "navidrome"
+            Layout.fillWidth: true
+            echoMode: TextInput.Password
+            placeholderText: qsTr("Password")
+        }
+
+        // Token / API key (Jellyfin optional, Plex required, Spotify OAuth, SoundCloud OAuth)
+        TextField {
+            id: tokenField
+            visible: root.serviceKey === "jellyfin" || root.serviceKey === "plex"
+                  || root.serviceKey === "spotify" || root.serviceKey === "soundcloud"
+            Layout.fillWidth: true
+            echoMode: TextInput.Password
+            placeholderText: root.serviceKey === "jellyfin" ? qsTr("API key (optional instead of password)")
+                           : root.serviceKey === "plex" ? qsTr("X-Plex-Token")
+                           : root.serviceKey === "spotify" ? qsTr("Spotify OAuth access token")
+                           : qsTr("SoundCloud OAuth token (optional)")
+        }
+
+        // Plex.tv PIN helper row
+        RowLayout {
+            visible: root.serviceKey === "plex"
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                text: qsTr("Sign in with Plex.tv PIN")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: backend.startPlexPin()
+            }
+
+            Button {
+                visible: backend.plexPinCode !== ""
+                text: qsTr("Check PIN")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: backend.pollPlexPin()
+            }
+
+            Label {
+                visible: backend.plexPinCode !== ""
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: theme.accent
+                text: backend.plexPinCode
+            }
+        }
+
+        // Extra field (Client ID for Spotify/SoundCloud, or browser cookie profile for YouTube Music)
+        TextField {
+            id: extraField
+            visible: root.serviceKey === "spotify" || root.serviceKey === "soundcloud" || root.serviceKey === "ytm"
+            Layout.fillWidth: true
+            placeholderText: root.serviceKey === "ytm"
+                ? qsTr("Browser for cookies (optional, e.g. chromium or firefox)")
+                : qsTr("Client ID (optional)")
+        }
+
+        Label {
+            visible: root.serviceKey === "spotify" || root.serviceKey === "ytm" || root.serviceKey === "soundcloud"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font.pixelSize: 11
+            color: theme.colors.muted || theme.foreground
+            text: root.serviceKey === "spotify"
+                ? qsTr("Spotify library & search use the Web API; audio streams match natively through yt-dlp with no Electron or Widevine.")
+                : root.serviceKey === "ytm"
+                ? qsTr("YouTube Music searches and streams natively through yt-dlp. Leave cookies blank for public search.")
+                : qsTr("SoundCloud supports OAuth tokens, public client IDs, or public search via yt-dlp.")
+        }
+
+        // Action row
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                visible: root.serviceKey !== "local"
+                text: qsTr("Disconnect")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    backend.disconnectService(root.serviceKey)
+                    root.close()
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Button {
+                text: qsTr("Close")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: root.close()
+            }
+
+            Button {
+                id: saveBtn
+                text: root.serviceKey === "local" ? qsTr("Add folder") : qsTr("Connect")
+                highlighted: true
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    if (root.serviceKey === "local") {
+                        if (folderField.text.trim() !== "") {
+                            backend.addLocalFolder(folderField.text.trim())
+                            folderField.text = ""
+                        } else {
+                            backend.rescanLocal()
+                        }
+                    } else {
+                        backend.connectService(root.serviceKey, {
+                            server_url: urlField.text.trim(),
+                            username: userField.text.trim(),
+                            password: passField.text,
+                            token: tokenField.text.trim() || (root.serviceKey === "plex" ? backend.plexPinCode : ""),
+                            client_id: extraField.text.trim(),
+                            cookies_from_browser: extraField.text.trim()
+                        })
+                    }
+                    root.close()
+                }
+                contentItem: Label {
+                    text: saveBtn.text
+                    font: saveBtn.font
+                    color: theme.accentForeground
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+}

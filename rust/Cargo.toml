@@ -1,0 +1,28 @@
+[package]
+name = "omamp-core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust audio, DSP, library, and multi-service music backend for Omamp"
+license = "MIT"
+
+[lib]
+name = "omamp_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+cpal = "0.15"
+dirs = "5"
+lofty = "0.21"
+md5 = "0.7"
+rand = "0.8"
+rusqlite = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.12", features = ["json"] }
+urlencoding = "2"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

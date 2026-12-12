@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omamp
+Name[da]=Omamp
+Comment=Multi-service desktop music player for Omarchy
+Comment[da]=Musikafspiller til flere tjenester på Omarchy
+Exec=omamp %f
+Icon=omamp
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+StartupWMClass=omamp

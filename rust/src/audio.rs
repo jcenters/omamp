@@ -1,0 +1,382 @@
+use std::collections::VecDeque;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use crate::dsp::{DspPipeline, SPECTRUM_BANDS};
+use crate::model::EqSettings;
+
+pub const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: usize = 2;
+const RING_CAP_SAMPLES: usize = (SAMPLE_RATE as usize) * CHANNELS * 2; // 2 seconds stereo buffer
+
+struct SharedAudio {
+    ring: VecDeque<f32>,
+    eof: bool,
+    playing: bool,
+    volume: f32,
+    muted: bool,
+    balance: f32,
+    dsp: DspPipeline,
+    frames_played: u64,
+    start_offset_ms: u64,
+    track_ended: bool,
+}
+
+impl SharedAudio {
+    fn new() -> Self {
+        Self {
+            ring: VecDeque::with_capacity(RING_CAP_SAMPLES),
+            eof: false,
+            playing: false,
+            volume: 0.85,
+            muted: false,
+            balance: 0.0,
+            dsp: DspPipeline::new(SAMPLE_RATE as f32),
+            frames_played: 0,
+            start_offset_ms: 0,
+            track_ended: false,
+        }
+    }
+}
+
+pub struct AudioEngine {
+    shared: Arc<Mutex<SharedAudio>>,
+    generation: Arc<AtomicU64>,
+    decoder_child: Arc<Mutex<Option<Child>>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl AudioEngine {
+    pub fn new(enable_hardware_output: bool) -> Self {
+        let shared = Arc::new(Mutex::new(SharedAudio::new()));
+        let generation = Arc::new(AtomicU64::new(0));
+        let decoder_child = Arc::new(Mutex::new(None));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        let hw_started = if enable_hardware_output {
+            let (tx, rx) = std::sync::mpsc::channel::<bool>();
+            let shared_hw = shared.clone();
+            let shutdown_hw = shutdown.clone();
+            thread::spawn(move || {
+                // Keep cpal::Stream on its own thread since it is !Send across platforms.
+                let stream = Self::try_start_cpal(shared_hw);
+                let ok = stream.is_some();
+                let _ = tx.send(ok);
+                if ok {
+                    while !shutdown_hw.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                drop(stream);
+            });
+            rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+        } else {
+            false
+        };
+
+        if !hw_started {
+            // Headless / CI software clock consumer so playback state, DSP, and spectrum
+            // still advance cleanly without an audio device.
+            let shared_bg = shared.clone();
+            let shutdown_bg = shutdown.clone();
+            thread::spawn(move || {
+                let tick = Duration::from_millis(20);
+                let chunk_samples = (SAMPLE_RATE as usize / 50) * CHANNELS;
+                let mut scratch = vec![0.0_f32; chunk_samples];
+                while !shutdown_bg.load(Ordering::Relaxed) {
+                    let started = Instant::now();
+                    {
+                        let mut st = shared_bg.lock().unwrap();
+                        if st.playing {
+                            let avail = st.ring.len().min(chunk_samples);
+                            if avail >= 2 {
+                                let take = avail - (avail % 2);
+                                for s in scratch.iter_mut().take(take) {
+                                    *s = st.ring.pop_front().unwrap_or(0.0);
+                                }
+                                let (vol, muted, bal) = (st.volume, st.muted, st.balance);
+                                st.dsp
+                                    .process_interleaved(&mut scratch[..take], vol, muted, bal);
+                                st.frames_played += (take / CHANNELS) as u64;
+                            } else if st.eof {
+                                st.playing = false;
+                                st.track_ended = true;
+                                st.dsp.decay_idle();
+                            } else {
+                                st.dsp.decay_idle();
+                            }
+                        } else {
+                            st.dsp.decay_idle();
+                        }
+                    }
+                    let elapsed = started.elapsed();
+                    if elapsed < tick {
+                        thread::sleep(tick - elapsed);
+                    }
+                }
+            });
+        }
+
+        Self {
+            shared,
+            generation,
+            decoder_child,
+            shutdown,
+        }
+    }
+
+    fn try_start_cpal(shared: Arc<Mutex<SharedAudio>>) -> Option<cpal::Stream> {
+        let host = cpal::default_host();
+        let device = host.default_output_device()?;
+        let config = cpal::StreamConfig {
+            channels: CHANNELS as u16,
+            sample_rate: cpal::SampleRate(SAMPLE_RATE),
+            buffer_size: cpal::BufferSize::Default,
+        };
+        let stream = device
+            .build_output_stream(
+                &config,
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let Ok(mut st) = shared.try_lock() else {
+                        data.fill(0.0);
+                        return;
+                    };
+                    if !st.playing {
+                        data.fill(0.0);
+                        st.dsp.decay_idle();
+                        return;
+                    }
+                    let mut filled = 0usize;
+                    for sample in data.iter_mut() {
+                        if let Some(v) = st.ring.pop_front() {
+                            *sample = v;
+                            filled += 1;
+                        } else {
+                            *sample = 0.0;
+                        }
+                    }
+                    if filled >= 2 {
+                        let even = filled - (filled % 2);
+                        let (vol, muted, bal) = (st.volume, st.muted, st.balance);
+                        st.dsp
+                            .process_interleaved(&mut data[..even], vol, muted, bal);
+                        st.frames_played += (even / CHANNELS) as u64;
+                    } else if st.eof {
+                        st.playing = false;
+                        st.track_ended = true;
+                        st.dsp.decay_idle();
+                    }
+                },
+                |_err| {},
+                None,
+            )
+            .ok()?;
+        stream.play().ok()?;
+        Some(stream)
+    }
+
+    pub fn play_source(&self, source: String, start_ms: u64) -> Result<(), String> {
+        self.stop_decoder();
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        {
+            let mut st = self.shared.lock().unwrap();
+            st.ring.clear();
+            st.eof = false;
+            st.playing = true;
+            st.frames_played = 0;
+            st.start_offset_ms = start_ms;
+            st.track_ended = false;
+            st.dsp.reset();
+        }
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-v", "error"]);
+        if start_ms > 0 {
+            let secs = format!("{:.3}", start_ms as f64 / 1000.0);
+            cmd.args(["-ss", &secs]);
+        }
+        if source.starts_with("http://") || source.starts_with("https://") {
+            cmd.args([
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_delay_max",
+                "3",
+            ]);
+        }
+        cmd.args([
+            "-i",
+            &source,
+            "-vn",
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-ar",
+            &SAMPLE_RATE.to_string(),
+            "-ac",
+            "2",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed to attach ffmpeg stdout".to_string())?;
+        *self.decoder_child.lock().unwrap() = Some(child);
+
+        let shared = self.shared.clone();
+        let generation = self.generation.clone();
+        let child_slot = self.decoder_child.clone();
+
+        thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while generation.load(Ordering::SeqCst) == gen {
+                // Backpressure when ring buffer is nearly full.
+                loop {
+                    if generation.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let len = shared.lock().unwrap().ring.len();
+                    if len + 2048 < RING_CAP_SAMPLES {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(12));
+                }
+
+                match stdout.read(&mut buf) {
+                    Ok(0) => {
+                        if generation.load(Ordering::SeqCst) == gen {
+                            shared.lock().unwrap().eof = true;
+                        }
+                        break;
+                    }
+                    Ok(n) => {
+                        if generation.load(Ordering::SeqCst) != gen {
+                            break;
+                        }
+                        let mut st = shared.lock().unwrap();
+                        for chunk in buf[..n].chunks_exact(4) {
+                            let sample =
+                                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                            st.ring.push_back(sample);
+                        }
+                    }
+                    Err(_) => {
+                        if generation.load(Ordering::SeqCst) == gen {
+                            shared.lock().unwrap().eof = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if generation.load(Ordering::SeqCst) == gen {
+                if let Some(mut c) = child_slot.lock().unwrap().take() {
+                    let _ = c.wait();
+                }
+            }
+        });
+
+        Ok(())
+    }
+
+    pub fn set_playing(&self, playing: bool) {
+        self.shared.lock().unwrap().playing = playing;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared.lock().unwrap().playing
+    }
+
+    pub fn stop(&self) {
+        self.stop_decoder();
+        let mut st = self.shared.lock().unwrap();
+        st.playing = false;
+        st.ring.clear();
+        st.eof = true;
+        st.frames_played = 0;
+        st.start_offset_ms = 0;
+        st.track_ended = false;
+        st.dsp.reset();
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        let st = self.shared.lock().unwrap();
+        st.start_offset_ms + (st.frames_played * 1000) / SAMPLE_RATE as u64
+    }
+
+    pub fn take_track_ended(&self) -> bool {
+        let mut st = self.shared.lock().unwrap();
+        let ended = st.track_ended;
+        st.track_ended = false;
+        ended
+    }
+
+    pub fn set_volume(&self, vol: f32) {
+        self.shared.lock().unwrap().volume = vol.clamp(0.0, 1.5);
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.shared.lock().unwrap().volume
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.lock().unwrap().muted = muted;
+    }
+
+    pub fn muted(&self) -> bool {
+        self.shared.lock().unwrap().muted
+    }
+
+    pub fn set_balance(&self, balance: f32) {
+        self.shared.lock().unwrap().balance = balance.clamp(-1.0, 1.0);
+    }
+
+    pub fn balance(&self) -> f32 {
+        self.shared.lock().unwrap().balance
+    }
+
+    pub fn update_eq(&self, eq: &EqSettings) {
+        self.shared.lock().unwrap().dsp.update_eq(eq);
+    }
+
+    pub fn telemetry(&self) -> (Vec<f32>, f32, f32) {
+        let st = self.shared.lock().unwrap();
+        let (l, r) = st.dsp.levels();
+        let spec = st.dsp.spectrum();
+        if spec.len() == SPECTRUM_BANDS {
+            (spec, l, r)
+        } else {
+            (vec![0.0; SPECTRUM_BANDS], l, r)
+        }
+    }
+
+    fn stop_decoder(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(mut c) = self.decoder_child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        self.stop_decoder();
+    }
+}
