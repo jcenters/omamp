@@ -21,6 +21,8 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // Right contextual panel tab: 0 Now Playing, 1 Lyrics, 2 EQ, 3 Queue
     property int drawerTab: 0
+    property int searchTab: 0 // 0: Songs, 1: Artists, 2: Albums
+    property int artistBrowseTab: 0 // 0: Songs, 1: Albums
     property bool drawerOpen: true
     property bool drawerManualInNarrow: false
     property bool sidebarManualInNarrow: false
@@ -218,6 +220,7 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: {
         if (win.ambientActive) { win.ambientManualPinned = false; win.ambientAutoActive = false }
         else if (helpPopup.opened) { helpPopup.close() }
+        else if (backend.browseKind !== "") { backend.backToSearchResults() }
         else if (backend.searchQuery !== "") { searchField.text = ""; backend.setSearchQuery("") }
         else if (backend.activePlaylistId !== "" || backend.activeService !== "all") { backend.selectService("all") }
     } }
@@ -258,7 +261,7 @@ ApplicationWindow {
                 spacing: 0
 
                 // ------------------------------------------------------------
-                // Left Navigation Rail: Sources + Mixed Playlists
+                // Left Navigation Rail: Unified Scrollable Sources + Playlists
                 // ------------------------------------------------------------
                 Rectangle {
                     visible: win.effectiveSidebarOpen
@@ -268,10 +271,13 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: win.shortWindow ? 8 : 10
-                        spacing: win.shortWindow ? 4 : 8
+                        anchors.leftMargin: win.shortWindow ? 8 : 10
+                        anchors.rightMargin: win.shortWindow ? 8 : 10
+                        anchors.topMargin: win.shortWindow ? 8 : 10
+                        anchors.bottomMargin: 4
+                        spacing: 6
 
-                        // App wordmark + connect shortcut
+                        // Pinned app wordmark + busy indicator
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
@@ -300,177 +306,14 @@ ApplicationWindow {
                             }
                         }
 
-                        // Sources heading
-                        Label {
-                            text: qsTr("SOURCES")
-                            font.pixelSize: 10
-                            font.bold: true
-                            font.letterSpacing: 1.0
-                            color: theme.colors.muted || theme.foreground
-                            Layout.topMargin: 4
-                        }
-
-                        // All Music item
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: win.shortWindow ? 27 : 33
-                            radius: Math.min(4, theme.radius)
-                            color: (backend.activeService === "all" && backend.activePlaylistId === "")
-                                   ? theme.colors.selection : "transparent"
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 8
-
-                                Rectangle {
-                                    implicitWidth: 7
-                                    implicitHeight: 7
-                                    radius: 4
-                                    color: theme.accent
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("All Music")
-                                    font.pixelSize: 13
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.selectService("all")
-                            }
-                        }
-
-                        // Service list (all 7 services)
-                        Repeater {
-                            model: backend.services
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool selected: backend.activeService === modelData.service
-                                                                 && backend.activePlaylistId === ""
-                                Layout.fillWidth: true
-                                implicitHeight: win.shortWindow ? 27 : 33
-                                radius: Math.min(4, theme.radius)
-                                color: selected ? theme.colors.selection : "transparent"
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 8
-                                    spacing: 8
-
-                                    Rectangle {
-                                        implicitWidth: 7
-                                        implicitHeight: 7
-                                        radius: 4
-                                        color: modelData.connected
-                                               ? win.serviceColor(modelData.service)
-                                               : (theme.colors.muted || theme.foreground)
-                                        opacity: modelData.connected ? 1.0 : 0.45
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: win.serviceLabel(modelData.service)
-                                        font.pixelSize: 13
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Label {
-                                        visible: modelData.track_count > 0
-                                        text: String(modelData.track_count)
-                                        font.pixelSize: 11
-                                        color: theme.colors.muted || theme.foreground
-                                    }
-
-                                    Rectangle {
-                                        implicitWidth: 22
-                                        implicitHeight: 22
-                                        radius: Math.min(4, theme.radius)
-                                        color: cfgHover.hovered ? theme.colors.selection : "transparent"
-
-                                        HoverHandler { id: cfgHover }
-
-                                        IconGlyph {
-                                            anchors.centerIn: parent
-                                            name: modelData.connected ? "settings" : "plus"
-                                            size: 13
-                                            color: theme.colors.dark_foreground || theme.foreground
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: serviceDialog.openFor(modelData.service, win.serviceLabel(modelData.service))
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    anchors.rightMargin: 32
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.selectService(modelData.service)
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 1
-                            color: theme.colors.selection
-                        }
-
-                        // Mixed Playlists header
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            Label {
-                                text: qsTr("PLAYLISTS")
-                                font.pixelSize: 10
-                                font.bold: true
-                                font.letterSpacing: 1.0
-                                color: theme.colors.muted || theme.foreground
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Rectangle {
-                                objectName: "newPlaylistButton"
-                                implicitWidth: 22
-                                implicitHeight: 22
-                                radius: Math.min(4, theme.radius)
-                                color: plAddHover.hovered ? theme.colors.selection : "transparent"
-
-                                HoverHandler { id: plAddHover }
-
-                                IconGlyph {
-                                    anchors.centerIn: parent
-                                    name: "plus"
-                                    size: 14
-                                    color: theme.colors.dark_foreground || theme.foreground
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: playlistDialog.open()
-                                }
-                            }
-                        }
-
-                        ListView {
-                            id: playlistList
+                        // Single unified scrollable block for SOURCES + PLAYLISTS
+                        Flickable {
+                            id: sidebarScroll
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            model: backend.playlists
-                            spacing: 2
+                            contentWidth: width
+                            contentHeight: sidebarCol.implicitHeight + 12
                             boundsBehavior: Flickable.StopAtBounds
                             pixelAligned: true
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -481,14 +324,14 @@ ApplicationWindow {
                                 return Math.max(0, Math.min(maxY, y))
                             }
                             FrameAnimation {
-                                running: Math.abs(playlistList.scrollVelocity) > 10
+                                running: Math.abs(sidebarScroll.scrollVelocity) > 10
                                 onTriggered: {
                                     const dt = Math.min(0.05, frameTime)
-                                    const nextY = playlistList.contentY - playlistList.scrollVelocity * dt
-                                    const clamped = playlistList.clampY(nextY)
-                                    playlistList.contentY = clamped
-                                    if (clamped !== nextY) playlistList.scrollVelocity = 0
-                                    else playlistList.scrollVelocity *= Math.pow(0.86, dt * 60)
+                                    const nextY = sidebarScroll.contentY - sidebarScroll.scrollVelocity * dt
+                                    const clamped = sidebarScroll.clampY(nextY)
+                                    sidebarScroll.contentY = clamped
+                                    if (clamped !== nextY) sidebarScroll.scrollVelocity = 0
+                                    else sidebarScroll.scrollVelocity *= Math.pow(0.86, dt * 60)
                                 }
                             }
                             WheelHandler {
@@ -496,58 +339,235 @@ ApplicationWindow {
                                 onWheel: function(event) {
                                     if (event.pixelDelta.y !== 0) {
                                         const step = event.pixelDelta.y * 1.6
-                                        playlistList.contentY = playlistList.clampY(playlistList.contentY - step)
-                                        playlistList.scrollVelocity = Math.max(-3500, Math.min(3500, step * 24))
+                                        sidebarScroll.contentY = sidebarScroll.clampY(sidebarScroll.contentY - step)
+                                        sidebarScroll.scrollVelocity = Math.max(-3500, Math.min(3500, step * 24))
                                     } else if (event.angleDelta.y !== 0) {
                                         const boost = event.angleDelta.y * 10
-                                        playlistList.scrollVelocity = Math.max(-4500, Math.min(4500, playlistList.scrollVelocity * 0.55 + boost))
+                                        sidebarScroll.scrollVelocity = Math.max(-4500, Math.min(4500, sidebarScroll.scrollVelocity * 0.55 + boost))
                                     }
                                     event.accepted = true
                                 }
                             }
 
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool selected: backend.activePlaylistId === modelData.id
-                                width: ListView.view.width
-                                height: 34
-                                radius: Math.min(4, theme.radius)
-                                color: selected ? theme.colors.selection : "transparent"
+                            ColumnLayout {
+                                id: sidebarCol
+                                width: sidebarScroll.width
+                                spacing: 4
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 8
-                                    spacing: 6
+                                // Sources heading
+                                Label {
+                                    text: qsTr("SOURCES")
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 1.0
+                                    color: theme.colors.muted || theme.foreground
+                                    Layout.topMargin: 4
+                                }
 
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.name
-                                        font.pixelSize: 13
-                                        elide: Text.ElideRight
+                                // All Music item
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 32
+                                    radius: Math.min(4, theme.radius)
+                                    color: (backend.activeService === "all" && backend.activePlaylistId === "")
+                                           ? theme.colors.selection : "transparent"
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        Rectangle {
+                                            implicitWidth: 7
+                                            implicitHeight: 7
+                                            radius: 4
+                                            color: theme.accent
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("All Music")
+                                            font.pixelSize: 13
+                                            elide: Text.ElideRight
+                                        }
                                     }
 
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.selectService("all")
+                                    }
+                                }
+
+                                // Service list (all 7 services)
+                                Repeater {
+                                    model: backend.services
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool selected: backend.activeService === modelData.service
+                                                                         && backend.activePlaylistId === ""
+                                        Layout.fillWidth: true
+                                        implicitHeight: 32
+                                        radius: Math.min(4, theme.radius)
+                                        color: selected ? theme.colors.selection : "transparent"
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 8
+                                            spacing: 8
+
+                                            Rectangle {
+                                                implicitWidth: 7
+                                                implicitHeight: 7
+                                                radius: 4
+                                                color: modelData.connected
+                                                       ? win.serviceColor(modelData.service)
+                                                       : (theme.colors.muted || theme.foreground)
+                                                opacity: modelData.connected ? 1.0 : 0.45
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: win.serviceLabel(modelData.service)
+                                                font.pixelSize: 13
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                visible: modelData.track_count > 0
+                                                text: String(modelData.track_count)
+                                                font.pixelSize: 11
+                                                color: theme.colors.muted || theme.foreground
+                                            }
+
+                                            Rectangle {
+                                                implicitWidth: 22
+                                                implicitHeight: 22
+                                                radius: Math.min(4, theme.radius)
+                                                color: cfgHover.hovered ? theme.colors.selection : "transparent"
+
+                                                HoverHandler { id: cfgHover }
+
+                                                IconGlyph {
+                                                    anchors.centerIn: parent
+                                                    name: modelData.connected ? "settings" : "plus"
+                                                    size: 13
+                                                    color: theme.colors.dark_foreground || theme.foreground
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: serviceDialog.openFor(modelData.service, win.serviceLabel(modelData.service))
+                                                }
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            anchors.rightMargin: 32
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.selectService(modelData.service)
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 6
+                                    Layout.bottomMargin: 4
+                                    implicitHeight: 1
+                                    color: theme.colors.selection
+                                }
+
+                                // Mixed Playlists header
+                                RowLayout {
+                                    Layout.fillWidth: true
+
                                     Label {
-                                        visible: modelData.track_count > 0
-                                        text: String(modelData.track_count)
-                                        font.pixelSize: 11
+                                        text: qsTr("PLAYLISTS")
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        font.letterSpacing: 1.0
                                         color: theme.colors.muted || theme.foreground
                                     }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Rectangle {
+                                        objectName: "newPlaylistButton"
+                                        implicitWidth: 22
+                                        implicitHeight: 22
+                                        radius: Math.min(4, theme.radius)
+                                        color: plAddHover.hovered ? theme.colors.selection : "transparent"
+
+                                        HoverHandler { id: plAddHover }
+
+                                        IconGlyph {
+                                            anchors.centerIn: parent
+                                            name: "plus"
+                                            size: 14
+                                            color: theme.colors.dark_foreground || theme.foreground
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: playlistDialog.open()
+                                        }
+                                    }
                                 }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.openPlaylist(modelData.id)
-                                }
-                            }
+                                Repeater {
+                                    model: backend.playlists
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool selected: backend.activePlaylistId === modelData.id
+                                        Layout.fillWidth: true
+                                        implicitHeight: 32
+                                        radius: Math.min(4, theme.radius)
+                                        color: selected ? theme.colors.selection : "transparent"
 
-                            Label {
-                                anchors.centerIn: parent
-                                visible: playlistList.count === 0
-                                text: qsTr("No playlists yet")
-                                font.pixelSize: 12
-                                color: theme.colors.muted || theme.foreground
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 8
+                                            spacing: 6
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.name
+                                                font.pixelSize: 13
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                visible: modelData.track_count > 0
+                                                text: String(modelData.track_count)
+                                                font.pixelSize: 11
+                                                color: theme.colors.muted || theme.foreground
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.openPlaylist(modelData.id)
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: backend.playlists.length === 0
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 8
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("No playlists yet")
+                                    font.pixelSize: 12
+                                    color: theme.colors.muted || theme.foreground
+                                }
                             }
                         }
                     }
@@ -571,7 +591,7 @@ ApplicationWindow {
                     spacing: 0
 
                     readonly property bool hasServiceActions: backend.activeService !== "all" && backend.activePlaylistId === ""
-                    readonly property bool stackedToolbar: middlePane.width < (hasServiceActions ? 700 : 540)
+                    readonly property bool stackedToolbar: middlePane.width < (hasServiceActions ? 620 : 540)
 
                     // Top toolbar: title + search + actions + drawer toggle (stacks cleanly on narrow tiles)
                     Rectangle {
@@ -663,11 +683,14 @@ ApplicationWindow {
                                     text: qsTr("Search")
                                     flat: true
                                     Material.roundedScale: theme.radius
-                                    onClicked: backend.runRemoteSearch()
+                                    onClicked: { win.searchTab = 0; backend.runRemoteSearch() }
                                 }
 
                                 Button {
+                                    readonly property var svcObj: win.activeServiceObject()
+                                    readonly property bool svcConnected: !!svcObj && !!svcObj.connected
                                     visible: backend.activeService !== "all" && backend.activePlaylistId === ""
+                                             && (backend.activeService === "local" || !svcConnected)
                                     text: backend.activeService === "local" ? qsTr("Add folder") : qsTr("Connect")
                                     flat: true
                                     Material.roundedScale: theme.radius
@@ -675,8 +698,11 @@ ApplicationWindow {
                                 }
 
                                 Button {
+                                    readonly property var svcObj: win.activeServiceObject()
+                                    readonly property bool svcConnected: !!svcObj && !!svcObj.connected
                                     visible: backend.activeService !== "all" && backend.activePlaylistId === ""
                                              && backend.activeService !== "soundcloud" && middlePane.width >= 440
+                                             && (backend.activeService === "local" || svcConnected)
                                     text: qsTr("Refresh")
                                     flat: true
                                     Material.roundedScale: theme.radius
@@ -742,7 +768,7 @@ ApplicationWindow {
                                         clip: true
                                         text: backend.searchQuery
                                         onTextEdited: backend.setSearchQuery(text)
-                                        onAccepted: backend.runRemoteSearch()
+                                        onAccepted: { win.searchTab = 0; backend.runRemoteSearch() }
                                         Keys.onEscapePressed: focus = false
                                     }
 
@@ -833,72 +859,123 @@ ApplicationWindow {
                         }
                     }
 
-                    // Quick-jump strip of the user's own YouTube Music playlists when viewing YouTube Music
+                    // Artist / Album drill-down header (visible when viewing a searched artist or album)
                     Rectangle {
-                        id: ytmPlaylistBar
-                        readonly property var ytmPlaylists: {
-                            if (backend.activeService !== "ytm" || backend.activePlaylistId !== "")
-                                return []
-                            const out = []
-                            for (let i = 0; i < backend.playlists.length; ++i) {
-                                const p = backend.playlists[i]
-                                const rid = String(p.remote_id || "")
-                                const nm = String(p.name || "")
-                                if (rid.indexOf("ytm:") === 0 || nm.indexOf("YTM:") === 0)
-                                    out.push(p)
-                            }
-                            return out
-                        }
-                        visible: ytmPlaylists.length > 0
+                        visible: backend.browseKind !== ""
                         Layout.fillWidth: true
-                        implicitHeight: 42
+                        implicitHeight: 72
                         color: theme.colors.darker_background || theme.background
 
-                        ListView {
+                        RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            orientation: ListView.Horizontal
-                            spacing: 6
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: ytmPlaylistBar.ytmPlaylists
+                            spacing: 12
 
-                            delegate: Rectangle {
-                                required property var modelData
-                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                                implicitWidth: plChipRow.implicitWidth + 16
-                                implicitHeight: 26
+                            Rectangle {
+                                implicitWidth: backLbl.implicitWidth + 16
+                                implicitHeight: 28
                                 radius: Math.min(4, theme.radius)
-                                color: plChipHover.hovered ? theme.colors.selection : "transparent"
+                                color: backHover.hovered ? theme.colors.selection : "transparent"
                                 border.color: theme.colors.selection
                                 border.width: 1
 
-                                HoverHandler { id: plChipHover }
+                                HoverHandler { id: backHover }
 
-                                Row {
-                                    id: plChipRow
+                                Label {
+                                    id: backLbl
                                     anchors.centerIn: parent
-                                    spacing: 6
-
-                                    Label {
-                                        text: String(modelData.name || "").replace(/^YTM:\s*/, "")
-                                        font.pixelSize: 11
-                                        color: theme.foreground
-                                    }
-
-                                    Label {
-                                        visible: Number(modelData.track_count || 0) > 0
-                                        text: String(modelData.track_count)
-                                        font.pixelSize: 10
-                                        color: theme.colors.muted || theme.foreground
-                                    }
+                                    text: "← " + qsTr("Back")
+                                    font.pixelSize: 12
+                                    color: theme.foreground
                                 }
 
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.openPlaylist(modelData.id)
+                                    onClicked: backend.backToSearchResults()
+                                }
+                            }
+
+                            Rectangle {
+                                visible: backend.browseArtUrl !== ""
+                                implicitWidth: 48
+                                implicitHeight: 48
+                                radius: backend.browseKind === "artist" ? 24 : Math.min(4, theme.radius)
+                                color: theme.colors.lighter_background || theme.background
+                                border.color: theme.colors.selection
+                                clip: true
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: backend.browseArtUrl
+                                    fillMode: Image.PreserveAspectCrop
+                                    smooth: true
+                                    mipmap: true
+                                    sourceSize: Qt.size(128, 128)
+                                    asynchronous: true
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: backend.browseTitle
+                                    font.pixelSize: 15
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: backend.browseSubtitle !== ""
+                                    text: backend.browseSubtitle
+                                    font.pixelSize: 11
+                                    color: theme.colors.muted || theme.foreground
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            // When viewing an Artist with discography albums, toggle between Songs and Albums
+                            RowLayout {
+                                visible: backend.browseKind === "artist" && backend.browseAlbums.length > 0
+                                spacing: 4
+
+                                Repeater {
+                                    model: [
+                                        { idx: 0, label: qsTr("Songs") + " (" + backend.tracks.length + ")" },
+                                        { idx: 1, label: qsTr("Albums") + " (" + backend.browseAlbums.length + ")" }
+                                    ]
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool active: win.artistBrowseTab === modelData.idx
+                                        implicitWidth: abLbl.implicitWidth + 16
+                                        implicitHeight: 28
+                                        radius: Math.min(4, theme.radius)
+                                        color: active ? theme.accent : (abHover.hovered ? theme.colors.selection : "transparent")
+                                        border.color: active ? theme.accent : theme.colors.selection
+                                        border.width: 1
+
+                                        HoverHandler { id: abHover }
+
+                                        Label {
+                                            id: abLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            font.pixelSize: 11
+                                            font.bold: active
+                                            color: active ? theme.accentForeground : theme.foreground
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: win.artistBrowseTab = modelData.idx
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -912,13 +989,175 @@ ApplicationWindow {
                         }
                     }
 
-                    // Track list or empty state
+                    // Search scope tabs (Songs / Artists / Albums) shown only when remote search returned artists/albums
+                    Rectangle {
+                        visible: backend.browseKind === ""
+                                 && (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0)
+                        Layout.fillWidth: true
+                        implicitHeight: 40
+                        color: theme.colors.darker_background || theme.background
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 6
+
+                            Repeater {
+                                model: [
+                                    { idx: 0, label: qsTr("Songs") + " (" + backend.tracks.length + ")" },
+                                    { idx: 1, label: qsTr("Artists") + " (" + backend.searchArtists.length + ")" },
+                                    { idx: 2, label: qsTr("Albums") + " (" + backend.searchAlbums.length + ")" }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool active: win.searchTab === modelData.idx
+                                    implicitWidth: stLbl.implicitWidth + 18
+                                    implicitHeight: 26
+                                    radius: Math.min(4, theme.radius)
+                                    color: active ? theme.accent : (stHover.hovered ? theme.colors.selection : "transparent")
+                                    border.color: active ? theme.accent : theme.colors.selection
+                                    border.width: 1
+
+                                    HoverHandler { id: stHover }
+
+                                    Label {
+                                        id: stLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: 11
+                                        font.bold: active
+                                        color: active ? theme.accentForeground : theme.foreground
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: win.searchTab = modelData.idx
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: theme.colors.selection
+                        }
+                    }
+
+                    // Track list, Artist/Album results list, or empty state
                     Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
+                        readonly property bool showingCards: (backend.browseKind === "" && (win.searchTab === 1 || win.searchTab === 2)
+                                                              && (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0))
+                                                             || (backend.browseKind === "artist" && win.artistBrowseTab === 1 && backend.browseAlbums.length > 0)
+
+                        ListView {
+                            id: browseCardList
+                            visible: parent.showingCards
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            spacing: 4
+                            boundsBehavior: Flickable.StopAtBounds
+                            pixelAligned: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                            model: {
+                                if (backend.browseKind === "artist" && win.artistBrowseTab === 1)
+                                    return backend.browseAlbums
+                                if (win.searchTab === 1)
+                                    return backend.searchArtists
+                                if (win.searchTab === 2)
+                                    return backend.searchAlbums
+                                return []
+                            }
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 60
+                                radius: Math.min(4, theme.radius)
+                                color: cardHover.hovered ? (theme.colors.lighter_background || theme.background) : "transparent"
+
+                                HoverHandler { id: cardHover }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 12
+                                    spacing: 12
+
+                                    Rectangle {
+                                        implicitWidth: 46
+                                        implicitHeight: 46
+                                        radius: modelData.kind === "artist" ? 23 : Math.min(4, theme.radius)
+                                        color: theme.colors.darker_background || theme.background
+                                        border.color: theme.colors.selection
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: modelData.art_url || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            smooth: true
+                                            mipmap: true
+                                            sourceSize: Qt.size(128, 128)
+                                            asynchronous: true
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.title || ""
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.subtitle || ""
+                                            font.pixelSize: 11
+                                            color: theme.colors.dark_foreground || theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Label {
+                                        text: "›"
+                                        font.pixelSize: 18
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        win.artistBrowseTab = 0
+                                        backend.openRemoteBrowse(modelData.kind || "album",
+                                                                 modelData.browse_id || "",
+                                                                 modelData.title || "",
+                                                                 modelData.art_url || "")
+                                    }
+                                }
+                            }
+                        }
+
                         ListView {
                             id: trackList
+                            visible: !parent.showingCards
                             objectName: "trackList"
                             anchors.fill: parent
                             anchors.margins: 8
@@ -1171,7 +1410,7 @@ ApplicationWindow {
                         // Empty state (handles search misses distinctly from empty servers)
                         ColumnLayout {
                             anchors.centerIn: parent
-                            visible: trackList.count === 0 && !backend.busy
+                            visible: !parent.showingCards && trackList.count === 0 && !backend.busy
                             spacing: 12
                             width: Math.min(parent.width - 48, 380)
 
@@ -1924,9 +2163,13 @@ ApplicationWindow {
     Popup {
         id: addToPlaylistPopup
         anchors.centerIn: Overlay.overlay
+        width: 356
         modal: true
         focus: true
         padding: 16
+        onOpened: {
+            newPlInlineInput.text = ""
+        }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -1935,8 +2178,8 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 280
-            spacing: 8
+            anchors.fill: parent
+            spacing: 10
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -1946,29 +2189,138 @@ ApplicationWindow {
                 font.bold: true
             }
 
-            Repeater {
-                model: backend.playlists
-                delegate: Button {
-                    required property var modelData
+            // Inline create new playlist & add track immediately
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
                     Layout.fillWidth: true
-                    text: modelData.name
-                    flat: true
-                    Material.roundedScale: theme.radius
-                    onClicked: {
-                        if (win.pendingTrackForPlaylist)
-                            backend.addTrackToPlaylist(modelData.id, win.pendingTrackForPlaylist)
-                        addToPlaylistPopup.close()
+                    Layout.minimumWidth: 180
+                    implicitHeight: 34
+                    radius: Math.min(4, theme.radius)
+                    color: theme.colors.darker_background || theme.background
+                    border.color: newPlInlineInput.activeFocus ? theme.accent : theme.colors.selection
+                    border.width: 1
+                    clip: true
+
+                    TextInput {
+                        id: newPlInlineInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: theme.foreground
+                        selectionColor: theme.colors.selection
+                        selectedTextColor: theme.foreground
+                        font.pixelSize: 13
+                        clip: true
+                        onAccepted: {
+                            if (text.trim() !== "") {
+                                backend.createPlaylistAndAddTrack(text.trim(), win.pendingTrackForPlaylist || ({}))
+                                addToPlaylistPopup.close()
+                            }
+                        }
+                    }
+
+                    Label {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: Text.AlignVCenter
+                        visible: newPlInlineInput.text.length === 0
+                        text: qsTr("New playlist name")
+                        font.pixelSize: 12
+                        color: theme.colors.muted || theme.foreground
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Rectangle {
+                    implicitWidth: createAddLbl.implicitWidth + 18
+                    implicitHeight: 34
+                    radius: Math.min(4, theme.radius)
+                    color: newPlInlineInput.text.trim() !== "" ? theme.accent : theme.colors.selection
+                    opacity: newPlInlineInput.text.trim() !== "" ? 1.0 : 0.55
+
+                    Label {
+                        id: createAddLbl
+                        anchors.centerIn: parent
+                        text: qsTr("Create & add")
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: newPlInlineInput.text.trim() !== "" ? theme.accentForeground : theme.foreground
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: newPlInlineInput.text.trim() !== ""
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            backend.createPlaylistAndAddTrack(newPlInlineInput.text.trim(), win.pendingTrackForPlaylist || ({}))
+                            addToPlaylistPopup.close()
+                        }
                     }
                 }
             }
 
-            Label {
-                visible: backend.playlists.length === 0
-                text: qsTr("Create a playlist first using + in the sidebar.")
-                wrapMode: Text.Wrap
+            Rectangle {
+                visible: backend.playlists.length > 0
                 Layout.fillWidth: true
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
+                implicitHeight: 1
+                color: theme.colors.selection
+            }
+
+            ListView {
+                visible: backend.playlists.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(260, backend.playlists.length * 36)
+                clip: true
+                spacing: 2
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                model: backend.playlists
+
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 34
+                    radius: Math.min(4, theme.radius)
+                    color: plPickHover.hovered ? theme.colors.selection : "transparent"
+
+                    HoverHandler { id: plPickHover }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.name
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            visible: Number(modelData.track_count || 0) > 0
+                            text: String(modelData.track_count)
+                            font.pixelSize: 11
+                            color: theme.colors.muted || theme.foreground
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (win.pendingTrackForPlaylist)
+                                backend.addTrackToPlaylist(modelData.id, win.pendingTrackForPlaylist)
+                            addToPlaylistPopup.close()
+                        }
+                    }
+                }
             }
         }
     }

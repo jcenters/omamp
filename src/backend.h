@@ -45,6 +45,13 @@ class Backend : public QObject {
     Q_PROPERTY(QString activePlaylistId READ activePlaylistId NOTIFY libraryChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList searchArtists READ searchArtists NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList searchAlbums READ searchAlbums NOTIFY libraryChanged)
+    Q_PROPERTY(QString browseKind READ browseKind NOTIFY libraryChanged)
+    Q_PROPERTY(QString browseTitle READ browseTitle NOTIFY libraryChanged)
+    Q_PROPERTY(QString browseSubtitle READ browseSubtitle NOTIFY libraryChanged)
+    Q_PROPERTY(QString browseArtUrl READ browseArtUrl NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList browseAlbums READ browseAlbums NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList queue READ queue NOTIFY queueChanged)
     Q_PROPERTY(int queueIndex READ queueIndex NOTIFY queueChanged)
     Q_PROPERTY(QVariantList playlists READ playlists NOTIFY playlistsChanged)
@@ -101,6 +108,13 @@ public:
     QString activePlaylistId() const { return m_activePlaylistId; }
     QString searchQuery() const { return m_searchQuery; }
     QVariantList tracks() const { return m_tracks; }
+    QVariantList searchArtists() const { return m_searchArtists; }
+    QVariantList searchAlbums() const { return m_searchAlbums; }
+    QString browseKind() const { return m_browseKind; }
+    QString browseTitle() const { return m_browseTitle; }
+    QString browseSubtitle() const { return m_browseSubtitle; }
+    QString browseArtUrl() const { return m_browseArtUrl; }
+    QVariantList browseAlbums() const { return m_browseAlbums; }
     QVariantList queue() const { return m_queue; }
     int queueIndex() const { return m_queueIndex; }
     QVariantList playlists() const { return m_playlists; }
@@ -151,9 +165,13 @@ public:
     Q_INVOKABLE void selectService(const QString &service);
     Q_INVOKABLE void setSearchQuery(const QString &query);
     Q_INVOKABLE void runRemoteSearch();
+    Q_INVOKABLE void openRemoteBrowse(const QString &kind, const QString &browseId,
+                                      const QString &title = {}, const QString &artUrl = {});
+    Q_INVOKABLE void backToSearchResults();
 
     // Mixed playlists
     Q_INVOKABLE void createPlaylist(const QString &name);
+    Q_INVOKABLE void createPlaylistAndAddTrack(const QString &name, const QVariantMap &track);
     Q_INVOKABLE void renamePlaylist(const QString &id, const QString &name);
     Q_INVOKABLE void deletePlaylist(const QString &id);
     Q_INVOKABLE void openPlaylist(const QString &id);
@@ -260,6 +278,14 @@ private:
     QString m_activePlaylistId;
     QString m_searchQuery;
     QVariantList m_tracks;
+    QVariantList m_savedSearchTracks;
+    QVariantList m_searchArtists;
+    QVariantList m_searchAlbums;
+    QString m_browseKind;
+    QString m_browseTitle;
+    QString m_browseSubtitle;
+    QString m_browseArtUrl;
+    QVariantList m_browseAlbums;
     QVariantList m_queue;
     int m_queueIndex = -1;
     QVariantList m_playlists;

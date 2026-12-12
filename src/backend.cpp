@@ -482,6 +482,14 @@ void Backend::clearQueue() {
 void Backend::selectService(const QString &service) {
     m_activeService = service.isEmpty() ? QStringLiteral("all") : service;
     m_activePlaylistId.clear();
+    m_browseKind.clear();
+    m_browseTitle.clear();
+    m_browseSubtitle.clear();
+    m_browseArtUrl.clear();
+    m_browseAlbums.clear();
+    m_searchArtists.clear();
+    m_searchAlbums.clear();
+    m_savedSearchTracks.clear();
     reloadLibrary();
 }
 
@@ -489,11 +497,25 @@ void Backend::setSearchQuery(const QString &query) {
     if (m_searchQuery == query)
         return;
     m_searchQuery = query;
+    m_browseKind.clear();
+    m_browseTitle.clear();
+    m_browseSubtitle.clear();
+    m_browseArtUrl.clear();
+    m_browseAlbums.clear();
+    if (m_searchQuery.trimmed().isEmpty()) {
+        m_searchArtists.clear();
+        m_searchAlbums.clear();
+        m_savedSearchTracks.clear();
+    }
     reloadLibrary();
 }
 
 void Backend::runRemoteSearch() {
     if (m_searchQuery.trimmed().isEmpty()) {
+        m_searchArtists.clear();
+        m_searchAlbums.clear();
+        m_savedSearchTracks.clear();
+        m_browseKind.clear();
         reloadLibrary();
         return;
     }
@@ -503,8 +525,17 @@ void Backend::runRemoteSearch() {
               {QStringLiteral("query"), m_searchQuery}},
              [this](const QJsonObject &res) {
                  if (res.value(QStringLiteral("ok")).toBool()) {
+                     const QJsonObject data = res.value(QStringLiteral("data")).toObject();
                      m_activePlaylistId.clear();
-                     m_tracks = res.value(QStringLiteral("data")).toObject().value(QStringLiteral("tracks")).toArray().toVariantList();
+                     m_browseKind.clear();
+                     m_browseTitle.clear();
+                     m_browseSubtitle.clear();
+                     m_browseArtUrl.clear();
+                     m_browseAlbums.clear();
+                     m_tracks = data.value(QStringLiteral("tracks")).toArray().toVariantList();
+                     m_savedSearchTracks = m_tracks;
+                     m_searchArtists = data.value(QStringLiteral("artists")).toArray().toVariantList();
+                     m_searchAlbums = data.value(QStringLiteral("albums")).toArray().toVariantList();
                      emit libraryChanged();
                      // Proactively prefetch top 2 YouTube Music search results so playing them is instant.
                      int prefetched = 0;
@@ -520,11 +551,87 @@ void Backend::runRemoteSearch() {
              });
 }
 
+void Backend::openRemoteBrowse(const QString &kind, const QString &browseId,
+                               const QString &title, const QString &artUrl) {
+    if (browseId.trimmed().isEmpty())
+        return;
+    m_browseKind = kind;
+    m_browseTitle = title;
+    m_browseSubtitle.clear();
+    m_browseArtUrl = artUrl;
+    m_browseAlbums.clear();
+    m_tracks.clear();
+    emit libraryChanged();
+
+    const QString target = m_activeService == QStringLiteral("all") ? QStringLiteral("ytm") : m_activeService;
+    runAsync({{QStringLiteral("op"), QStringLiteral("browse_remote")},
+              {QStringLiteral("service"), target},
+              {QStringLiteral("kind"), kind},
+              {QStringLiteral("browse_id"), browseId}},
+             [this, kind](const QJsonObject &res) {
+                 if (!res.value(QStringLiteral("ok")).toBool())
+                     return;
+                 const QJsonObject data = res.value(QStringLiteral("data")).toObject();
+                 m_browseKind = data.value(QStringLiteral("kind")).toString(kind);
+                 const QString t = data.value(QStringLiteral("title")).toString();
+                 if (!t.isEmpty())
+                     m_browseTitle = t;
+                 m_browseSubtitle = data.value(QStringLiteral("subtitle")).toString();
+                 const QString art = data.value(QStringLiteral("art_url")).toString();
+                 if (!art.isEmpty())
+                     m_browseArtUrl = art;
+                 m_tracks = data.value(QStringLiteral("tracks")).toArray().toVariantList();
+                 m_browseAlbums = data.value(QStringLiteral("albums")).toArray().toVariantList();
+                 emit libraryChanged();
+                 int prefetched = 0;
+                 for (const QVariant &v : m_tracks) {
+                     const QVariantMap m = v.toMap();
+                     if (m.value(QStringLiteral("service")).toString() == QStringLiteral("ytm")) {
+                         prefetchTrack(m);
+                         if (++prefetched >= 2)
+                             break;
+                     }
+                 }
+             });
+}
+
+void Backend::backToSearchResults() {
+    m_browseKind.clear();
+    m_browseTitle.clear();
+    m_browseSubtitle.clear();
+    m_browseArtUrl.clear();
+    m_browseAlbums.clear();
+    if (!m_savedSearchTracks.isEmpty()) {
+        m_tracks = m_savedSearchTracks;
+        emit libraryChanged();
+    } else {
+        reloadLibrary();
+    }
+}
+
 void Backend::createPlaylist(const QString &name) {
     const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("create_playlist")},
                                      {QStringLiteral("name"), name}});
     if (res.value(QStringLiteral("ok")).toBool())
         reloadPlaylists();
+}
+
+void Backend::createPlaylistAndAddTrack(const QString &name, const QVariantMap &track) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("create_playlist")},
+                    {QStringLiteral("name"), trimmed}};
+    if (!track.isEmpty())
+        cmd.insert(QStringLiteral("track"), QJsonObject::fromVariantMap(track));
+    const QJsonObject res = runSync(cmd);
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        reloadPlaylists();
+        if (!m_activePlaylistId.isEmpty())
+            reloadLibrary();
+        m_statusMessage = QStringLiteral("Added to %1").arg(trimmed);
+        emit statusChanged();
+    }
 }
 
 void Backend::renamePlaylist(const QString &id, const QString &name) {
@@ -548,6 +655,14 @@ void Backend::deletePlaylist(const QString &id) {
 
 void Backend::openPlaylist(const QString &id) {
     m_activePlaylistId = id;
+    m_browseKind.clear();
+    m_browseTitle.clear();
+    m_browseSubtitle.clear();
+    m_browseArtUrl.clear();
+    m_browseAlbums.clear();
+    m_searchArtists.clear();
+    m_searchAlbums.clear();
+    m_savedSearchTracks.clear();
     // Check if this is a remote playlist with no cached tracks yet; if so, fetch off the GUI thread.
     bool needsRemoteFetch = false;
     for (const QVariant &v : m_playlists) {

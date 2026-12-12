@@ -726,9 +726,17 @@ fn dispatch_op(
             let service = ServiceKind::from_str_loose(svc_name)
                 .ok_or_else(|| format!("Unknown service: {svc_name}"))?;
             if query.is_empty() {
-                return Ok(json!({ "tracks": [] }));
+                return Ok(json!({ "tracks": [], "artists": [], "albums": [] }));
             }
             let cfg = state.lock().unwrap().db.load_service_config(service);
+            if service == ServiceKind::YouTubeMusic {
+                let rich = services::ytm::search_rich(cfg.as_ref(), query)?;
+                return Ok(json!({
+                    "tracks": rich.tracks,
+                    "artists": rich.artists,
+                    "albums": rich.albums,
+                }));
+            }
             let tracks = match service {
                 ServiceKind::Local => state.lock().unwrap().db.query_tracks(Some(ServiceKind::Local), query),
                 ServiceKind::Jellyfin => {
@@ -747,10 +755,46 @@ fn dispatch_op(
                     let c = cfg.ok_or("Spotify is not connected")?;
                     services::spotify::search(&c, query, 30)?
                 }
-                ServiceKind::YouTubeMusic => services::ytm::search(cfg.as_ref(), query, 15)?,
-                ServiceKind::SoundCloud => services::soundcloud::search(cfg.as_ref(), query, 15)?,
+                ServiceKind::YouTubeMusic => Vec::new(),
+                ServiceKind::SoundCloud => services::soundcloud::search(cfg.as_ref(), query, 25)?,
             };
-            Ok(json!({ "tracks": tracks }))
+            Ok(json!({ "tracks": tracks, "artists": [], "albums": [] }))
+        }
+        "browse_remote" => {
+            let svc_name = req["service"].as_str().unwrap_or("ytm");
+            let kind = req["kind"].as_str().unwrap_or("album");
+            let browse_id = req["browse_id"].as_str().unwrap_or("").trim();
+            if browse_id.is_empty() {
+                return Err("browse_id is required".into());
+            }
+            let service = ServiceKind::from_str_loose(svc_name).unwrap_or(ServiceKind::YouTubeMusic);
+            let cfg = state.lock().unwrap().db.load_service_config(service);
+            match kind {
+                "artist" => {
+                    let (title, art_url, tracks, albums) =
+                        services::ytm::browse_artist(cfg.as_ref(), browse_id)?;
+                    Ok(json!({
+                        "kind": "artist",
+                        "title": title,
+                        "subtitle": format!("{} songs · {} albums", tracks.len(), albums.len()),
+                        "art_url": art_url,
+                        "tracks": tracks,
+                        "albums": albums,
+                    }))
+                }
+                _ => {
+                    let (title, subtitle, art_url, tracks) =
+                        services::ytm::browse_album(cfg.as_ref(), browse_id)?;
+                    Ok(json!({
+                        "kind": "album",
+                        "title": title,
+                        "subtitle": subtitle,
+                        "art_url": art_url,
+                        "tracks": tracks,
+                        "albums": [],
+                    }))
+                }
+            }
         }
         "list_playlists" => {
             let playlists = state.lock().unwrap().db.list_playlists();
@@ -758,7 +802,13 @@ fn dispatch_op(
         }
         "create_playlist" => {
             let name = req["name"].as_str().unwrap_or("");
-            let pl = state.lock().unwrap().db.create_playlist(name)?;
+            let mut st = state.lock().unwrap();
+            let pl = st.db.create_playlist(name)?;
+            if !req["track"].is_null() {
+                if let Ok(track) = serde_json::from_value::<Track>(req["track"].clone()) {
+                    let _ = st.db.add_track_to_playlist(&pl.id, &track);
+                }
+            }
             Ok(json!({ "playlist": pl }))
         }
         "rename_playlist" => {

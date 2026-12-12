@@ -437,14 +437,225 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
         return Ok(Vec::new());
     }
     let cookies = cfg.and_then(load_cookies_for_cfg);
+    search_songs_paginated(cookies.as_ref(), q, limit.clamp(1, 60))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct YtmBrowseCard {
+    pub kind: String, // "artist" | "album"
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub art_url: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct YtmRichSearch {
+    pub tracks: Vec<Track>,
+    pub artists: Vec<YtmBrowseCard>,
+    pub albums: Vec<YtmBrowseCard>,
+}
+
+/// Runs Songs (paginated to ~40 tracks), Artists, and Albums searches in parallel against
+/// YouTube Music's Innertube `WEB_REMIX` API.
+pub fn search_rich(cfg: Option<&ServiceConfig>, query: &str) -> Result<YtmRichSearch, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(YtmRichSearch {
+            tracks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+        });
+    }
+    let cookies = cfg.and_then(load_cookies_for_cfg);
+    let c_ref = cookies.as_ref();
+
+    std::thread::scope(|s| {
+        let h_songs = s.spawn(|| search_songs_paginated(c_ref, q, 40));
+        let h_artists = s.spawn(|| search_cards(c_ref, q, "artist", "EgWKAQIgAWoKEAMQBBAJEAoQBQ==", 12));
+        let h_albums = s.spawn(|| search_cards(c_ref, q, "album", "EgWKAQIYAWoKEAMQBBAJEAoQBQ==", 20));
+
+        let tracks = h_songs.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+        let artists = h_artists.join().unwrap_or_default();
+        let albums = h_albums.join().unwrap_or_default();
+        Ok(YtmRichSearch {
+            tracks,
+            artists,
+            albums,
+        })
+    })
+}
+
+fn search_songs_paginated(
+    cookies: Option<&HashMap<String, String>>,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Track>, String> {
     let body = json!({
         "context": web_remix_context(),
-        "query": q,
-        // Official YouTube Music "Songs" filter param.
-        "params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+        "query": query,
+        "params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
     });
-    let data = innertube_post("search", body, cookies.as_ref())?;
-    Ok(extract_tracks(&data, limit.clamp(1, 50)))
+    let page1 = innertube_post("search", body, cookies)?;
+    let mut tracks = extract_tracks(&page1, limit);
+
+    // Follow 1 continuation page if we want more than ~20 songs (yields ~40 songs cleanly).
+    if tracks.len() < limit {
+        if let Some(tok) = find_continuation_token(&page1) {
+            let cont_body = json!({
+                "context": web_remix_context(),
+                "continuation": tok
+            });
+            if let Ok(page2) = innertube_post("search", cont_body, cookies) {
+                let mut seen: std::collections::HashSet<String> =
+                    tracks.iter().map(|t| t.service_track_id.clone()).collect();
+                for t in extract_tracks(&page2, limit) {
+                    if tracks.len() >= limit {
+                        break;
+                    }
+                    if seen.insert(t.service_track_id.clone()) {
+                        tracks.push(t);
+                    }
+                }
+            }
+        }
+    }
+    Ok(tracks)
+}
+
+fn search_cards(
+    cookies: Option<&HashMap<String, String>>,
+    query: &str,
+    kind: &str,
+    params: &str,
+    limit: usize,
+) -> Vec<YtmBrowseCard> {
+    let body = json!({
+        "context": web_remix_context(),
+        "query": query,
+        "params": params
+    });
+    let Ok(data) = innertube_post("search", body, cookies) else {
+        return Vec::new();
+    };
+    let mut renderers = Vec::new();
+    collect_renderers(&data, &mut renderers);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for r in renderers {
+        if out.len() >= limit {
+            break;
+        }
+        let browse_id = r["navigationEndpoint"]["browseEndpoint"]["browseId"]
+            .as_str()
+            .unwrap_or("")
+            .trim();
+        if browse_id.is_empty() || !seen.insert(browse_id.to_string()) {
+            continue;
+        }
+        let Some(flex) = r["flexColumns"].as_array() else {
+            continue;
+        };
+        let title = flex
+            .first()
+            .map(|c| join_runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let subtitle = flex
+            .get(1)
+            .map(|c| join_runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]))
+            .unwrap_or_default();
+        let raw_art = r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .and_then(|t| t["url"].as_str())
+            .unwrap_or("");
+        let art_url = upgrade_art_resolution(raw_art);
+
+        out.push(YtmBrowseCard {
+            kind: kind.to_string(),
+            browse_id: browse_id.to_string(),
+            title,
+            subtitle,
+            art_url,
+        });
+    }
+    out
+}
+
+/// Browses a specific YouTube Music Album (`MPREb_...`), returning `(title, artist, art_url, tracks)`.
+pub fn browse_album(
+    cfg: Option<&ServiceConfig>,
+    browse_id: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    let cookies = cfg.and_then(load_cookies_for_cfg);
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id
+    });
+    let data = innertube_post("browse", body, cookies.as_ref())?;
+    let (album_title, album_subtitle, album_art) = extract_header_meta(&data);
+    // Extract artist name from subtitle (e.g. "Album • Foo Fighters • 2009" or "Foo Fighters")
+    let album_artist = parse_artist_from_subtitle(&album_subtitle);
+
+    let mut tracks = extract_tracks(&data, 200);
+    for (idx, t) in tracks.iter_mut().enumerate() {
+        t.track_number = Some((idx + 1) as u32);
+        if t.album.is_empty() && !album_title.is_empty() {
+            t.album = album_title.clone();
+        }
+        if (t.artist.is_empty() || t.artist == "YouTube Music") && !album_artist.is_empty() {
+            t.artist = album_artist.clone();
+        }
+        if !album_art.is_empty()
+            && (t.art_url.is_empty() || t.art_url.contains("i.ytimg.com/vi/"))
+        {
+            t.art_url = album_art.clone();
+        }
+    }
+    Ok((album_title, album_subtitle, album_art, tracks))
+}
+
+/// Browses a specific YouTube Music Artist (`UC...`), returning `(name, art_url, tracks, albums)`.
+pub fn browse_artist(
+    cfg: Option<&ServiceConfig>,
+    browse_id: &str,
+) -> Result<(String, String, Vec<Track>, Vec<YtmBrowseCard>), String> {
+    let cookies = cfg.and_then(load_cookies_for_cfg);
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id
+    });
+    let data = innertube_post("browse", body, cookies.as_ref())?;
+    let (artist_name, _sub, artist_art) = extract_header_meta(&data);
+
+    // Collect artist's discography (albums & singles) from musicTwoRowItemRenderer.
+    let mut albums = Vec::new();
+    collect_album_cards(&data, &mut albums);
+
+    // Follow the artist's "See all songs" shelf playlist if present (yields up to 100 official songs!).
+    let mut tracks = if let Some(all_songs_bid) = find_artist_songs_browse_id(&data) {
+        let more_body = json!({
+            "context": web_remix_context(),
+            "browseId": all_songs_bid
+        });
+        innertube_post("browse", more_body, cookies.as_ref())
+            .map(|d| extract_tracks(&d, 100))
+            .unwrap_or_else(|_| extract_tracks(&data, 50))
+    } else {
+        extract_tracks(&data, 50)
+    };
+
+    for t in &mut tracks {
+        if (t.artist.is_empty() || t.artist == "YouTube Music") && !artist_name.is_empty() {
+            t.artist = artist_name.clone();
+        }
+    }
+
+    Ok((artist_name, artist_art, tracks, albums))
 }
 
 /// Pre-warms the cookie cache and interactive resolver in the background at app startup
@@ -674,6 +885,177 @@ fn collect_playlist_refs(val: &Value, out: &mut Vec<(String, String)>) {
         }
         _ => {}
     }
+}
+
+fn find_continuation_token(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(tok) = map
+                .get("nextContinuationData")
+                .and_then(|c| c["continuation"].as_str())
+            {
+                if !tok.is_empty() {
+                    return Some(tok.to_string());
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = find_continuation_token(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_continuation_token(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_artist_songs_browse_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(sh) = map.get("musicShelfRenderer") {
+                if let Some(bid) = sh["bottomEndpoint"]["browseEndpoint"]["browseId"].as_str() {
+                    if !bid.is_empty() {
+                        return Some(bid.to_string());
+                    }
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = find_artist_songs_browse_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_artist_songs_browse_id(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn collect_album_cards(val: &Value, out: &mut Vec<YtmBrowseCard>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("musicTwoRowItemRenderer") {
+                let browse_id = r["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                    .as_str()
+                    .unwrap_or("");
+                if browse_id.starts_with("MPREb_") && !out.iter().any(|c| c.browse_id == browse_id) {
+                    let title = join_runs(&r["title"]["runs"]);
+                    if !title.is_empty() {
+                        let subtitle = join_runs(&r["subtitle"]["runs"]);
+                        let raw_art = r["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"]
+                            ["thumbnails"]
+                            .as_array()
+                            .and_then(|arr| arr.last())
+                            .and_then(|t| t["url"].as_str())
+                            .unwrap_or("");
+                        out.push(YtmBrowseCard {
+                            kind: "album".to_string(),
+                            browse_id: browse_id.to_string(),
+                            title,
+                            subtitle,
+                            art_url: upgrade_art_resolution(raw_art),
+                        });
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_album_cards(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_album_cards(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_header_meta(root: &Value) -> (String, String, String) {
+    fn walk(val: &Value) -> Option<(String, String, String)> {
+        match val {
+            Value::Object(map) => {
+                for key in [
+                    "musicResponsiveHeaderRenderer",
+                    "musicDetailHeaderRenderer",
+                    "musicImmersiveHeaderRenderer",
+                    "musicVisualHeaderRenderer",
+                ] {
+                    if let Some(h) = map.get(key) {
+                        let title = join_runs(&h["title"]["runs"]);
+                        let mut sub = join_runs(&h["straplineTextOne"]["runs"]);
+                        if sub.is_empty() {
+                            sub = join_runs(&h["subtitle"]["runs"]);
+                        }
+                        let raw_art = h["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]
+                            ["thumbnails"]
+                            .as_array()
+                            .or_else(|| {
+                                h["thumbnail"]["croppedSquareThumbnailRenderer"]["thumbnail"]
+                                    ["thumbnails"]
+                                    .as_array()
+                            })
+                            .and_then(|arr| arr.last())
+                            .and_then(|t| t["url"].as_str())
+                            .unwrap_or("");
+                        if !title.is_empty() {
+                            return Some((title, sub, upgrade_art_resolution(raw_art)));
+                        }
+                    }
+                }
+                for v in map.values() {
+                    if let Some(found) = walk(v) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => {
+                for v in arr {
+                    if let Some(found) = walk(v) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    walk(root).unwrap_or_default()
+}
+
+fn parse_artist_from_subtitle(sub: &str) -> String {
+    let parts: Vec<&str> = sub
+        .split(['•', '·'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    for p in &parts {
+        let lower = p.to_ascii_lowercase();
+        if matches!(lower.as_str(), "album" | "single" | "ep" | "playlist") {
+            continue;
+        }
+        if p.len() == 4 && p.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        return (*p).to_string();
+    }
+    parts.first().copied().unwrap_or("").to_string()
 }
 
 fn parse_responsive_item(r: &Value) -> Option<Track> {
