@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Services.Mpris
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -12,12 +13,13 @@ BarWidget {
   readonly property string barFont: root.bar ? root.bar.fontFamily : Style.font.family
   readonly property bool barVertical: !!root.bar && !!root.bar.vertical
 
-  readonly property var mediaService: root.bar && root.bar.shell ? root.bar.shell.firstPartyServiceFor("omarchy.media") : null
-  readonly property var sourcePlayers: mediaService ? mediaService.sourcePlayers : []
+  // Read live MPRIS players directly from Quickshell (third-party bar widgets
+  // do not have access to firstPartyServiceFor).
+  readonly property var mprisPlayers: Mpris.players ? Mpris.players.values : []
 
-  // Find the Omamp MPRIS player when running, without polling.
+  // Find the Omamp MPRIS player reactively, with zero polling.
   readonly property var omampPlayer: {
-    var list = sourcePlayers || []
+    var list = mprisPlayers || []
     for (var i = 0; i < list.length; ++i) {
       var p = list[i]
       if (!p) continue
@@ -30,7 +32,7 @@ BarWidget {
     return null
   }
 
-  // Test/preview overrides for `omarchy agent look plugin --set ...`
+  // Preview overrides for `omarchy agent look plugin --set ...`
   property string previewTitle: ""
   property string previewArtist: ""
   property string previewAlbum: ""
@@ -62,9 +64,20 @@ BarWidget {
   }
 
   function runPlayerAction(action) {
-    if (omampPlayer && mediaService) {
-      mediaService.runAction(action, false, mediaService.playerKey(omampPlayer))
-    } else if (root.bar) {
+    var p = omampPlayer
+    if (p) {
+      if (action === "playPause") {
+        if (p.isPlaying && p.canPause) p.pause()
+        else if (!p.isPlaying && p.canPlay) p.play()
+        else if (p.canTogglePlaying) p.togglePlaying()
+      } else if (action === "next" && p.canGoNext) {
+        p.next()
+      } else if (action === "previous" && p.canGoPrevious) {
+        p.previous()
+      }
+      return
+    }
+    if (root.bar) {
       if (action === "playPause") root.bar.run("omamp toggle")
       else if (action === "next") root.bar.run("omamp next")
       else if (action === "previous") root.bar.run("omamp prev")

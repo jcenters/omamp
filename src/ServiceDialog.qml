@@ -15,10 +15,14 @@ Dialog {
 
     property string serviceKey: "jellyfin"
     property string serviceDisplayName: "Jellyfin"
+    property string dialogError: ""
+    property bool connecting: false
 
     function openFor(key, displayName) {
         serviceKey = key
         serviceDisplayName = displayName
+        dialogError = ""
+        connecting = false
         urlField.text = ""
         userField.text = ""
         passField.text = ""
@@ -36,11 +40,30 @@ Dialog {
         open()
     }
 
+    Connections {
+        target: backend
+        function onServiceConnected(svc) {
+            if (root.opened && svc === root.serviceKey) {
+                root.connecting = false
+                root.dialogError = ""
+                root.close()
+            }
+        }
+        function onServiceConnectFailed(svc, err) {
+            if (root.opened && svc === root.serviceKey) {
+                root.connecting = false
+                root.dialogError = err
+            }
+        }
+    }
+
     onOpened: {
         if (serviceKey === "jellyfin" || serviceKey === "plex" || serviceKey === "navidrome")
             urlField.forceActiveFocus()
         else if (serviceKey === "local")
             folderField.forceActiveFocus()
+        else if (serviceKey === "ytm")
+            extraField.forceActiveFocus()
         else
             tokenField.forceActiveFocus()
     }
@@ -53,10 +76,31 @@ Dialog {
     }
 
     ColumnLayout {
-        implicitWidth: 420
+        implicitWidth: 440
         spacing: 12
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
+
+        // Inline connection error banner
+        Rectangle {
+            visible: root.dialogError !== ""
+            Layout.fillWidth: true
+            implicitHeight: errLabel.implicitHeight + 16
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.darker_background || theme.background
+            border.color: theme.colors.red || theme.accent
+            border.width: 1
+
+            Label {
+                id: errLabel
+                anchors.fill: parent
+                anchors.margins: 8
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.red || theme.accent
+                text: root.dialogError
+            }
+        }
 
         // Local music folders
         ColumnLayout {
@@ -143,6 +187,7 @@ Dialog {
             Layout.fillWidth: true
             echoMode: TextInput.Password
             placeholderText: qsTr("Password")
+            onAccepted: saveBtn.clicked()
         }
 
         // Token / API key (Jellyfin optional, Plex required, Spotify OAuth, SoundCloud OAuth)
@@ -156,6 +201,7 @@ Dialog {
                            : root.serviceKey === "plex" ? qsTr("X-Plex-Token")
                            : root.serviceKey === "spotify" ? qsTr("Spotify OAuth access token")
                            : qsTr("SoundCloud OAuth token (optional)")
+            onAccepted: saveBtn.clicked()
         }
 
         // Plex.tv PIN helper row
@@ -197,6 +243,7 @@ Dialog {
             placeholderText: root.serviceKey === "ytm"
                 ? qsTr("Browser for cookies (optional, e.g. chromium or firefox)")
                 : qsTr("Client ID (optional)")
+            onAccepted: saveBtn.clicked()
         }
 
         Label {
@@ -221,6 +268,7 @@ Dialog {
                 visible: root.serviceKey !== "local"
                 text: qsTr("Disconnect")
                 flat: true
+                enabled: !root.connecting
                 Material.roundedScale: theme.radius
                 onClicked: {
                     backend.disconnectService(root.serviceKey)
@@ -239,10 +287,13 @@ Dialog {
 
             Button {
                 id: saveBtn
-                text: root.serviceKey === "local" ? qsTr("Add folder") : qsTr("Connect")
+                text: root.connecting ? qsTr("Connecting...")
+                    : root.serviceKey === "local" ? qsTr("Add folder") : qsTr("Connect")
                 highlighted: true
+                enabled: !root.connecting
                 Material.roundedScale: theme.radius
                 onClicked: {
+                    root.dialogError = ""
                     if (root.serviceKey === "local") {
                         if (folderField.text.trim() !== "") {
                             backend.addLocalFolder(folderField.text.trim())
@@ -250,7 +301,9 @@ Dialog {
                         } else {
                             backend.rescanLocal()
                         }
+                        root.close()
                     } else {
+                        root.connecting = true
                         backend.connectService(root.serviceKey, {
                             server_url: urlField.text.trim(),
                             username: userField.text.trim(),
@@ -260,7 +313,6 @@ Dialog {
                             cookies_from_browser: extraField.text.trim()
                         })
                     }
-                    root.close()
                 }
                 contentItem: Label {
                     text: saveBtn.text

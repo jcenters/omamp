@@ -8,16 +8,25 @@ const CLIENT_NAME: &str = "Omamp";
 const CLIENT_VERSION: &str = "0.1.0";
 
 fn clean_base(url: &str) -> Result<String, String> {
-    let s = url.trim().trim_end_matches('/');
+    let mut s = url.trim().to_string();
     if s.is_empty() {
-        return Err("Jellyfin server URL is required".into());
+        return Err("Jellyfin server URL is required (e.g. http://192.168.1.101:8096)".into());
     }
-    let normalized = if s.starts_with("http://") || s.starts_with("https://") {
-        s.to_string()
-    } else {
-        format!("http://{s}")
-    };
-    Ok(normalized)
+    if let Some((before_hash, _)) = s.split_once('#') {
+        s = before_hash.to_string();
+    }
+    if let Some((before_q, _)) = s.split_once('?') {
+        s = before_q.to_string();
+    }
+    if !s.starts_with("http://") && !s.starts_with("https://") {
+        s = format!("http://{s}");
+    }
+    // Strip common browser UI suffixes copied from the address bar (/web, /web/index.html, etc.).
+    let lower = s.to_ascii_lowercase();
+    if let Some(pos) = lower.find("/web") {
+        s.truncate(pos);
+    }
+    Ok(s.trim_end_matches('/').to_string())
 }
 
 fn auth_header(token: Option<&str>, device_id: &str) -> String {
@@ -36,6 +45,30 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
+fn format_ureq_err(prefix: &str, err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(401, _) => {
+            format!("{prefix}: unauthorized (HTTP 401) — check username, password, or API key")
+        }
+        ureq::Error::Status(403, _) => {
+            format!("{prefix}: forbidden (HTTP 403) — check user permissions or API key")
+        }
+        ureq::Error::Status(404, _) => {
+            format!("{prefix}: endpoint not found (HTTP 404) — check the Jellyfin server URL")
+        }
+        ureq::Error::Status(code, resp) => {
+            let body = resp.into_string().unwrap_or_default();
+            let detail = body.trim();
+            if detail.is_empty() {
+                format!("{prefix}: HTTP {code}")
+            } else {
+                format!("{prefix}: HTTP {code} ({})", &detail[..detail.len().min(120)])
+            }
+        }
+        ureq::Error::Transport(t) => format!("{prefix}: could not reach server ({t})"),
+    }
+}
+
 /// Connects to Jellyfin using either a username+password (returns access token + user_id)
 /// or an existing API key / access token.
 pub fn connect(
@@ -50,29 +83,56 @@ pub fn connect(
 
     if !api_key.trim().is_empty() {
         let token = api_key.trim().to_string();
-        let resp = agent
+        let auth = auth_header(Some(&token), &device_id);
+
+        // Try /Users (admin API key), then fall back to /Users/Me (user access token).
+        let (user_id, resolved_user) = match agent
             .get(&format!("{base}/Users"))
-            .set("Authorization", &auth_header(Some(&token), &device_id))
+            .set("Accept", "application/json")
+            .set("Authorization", &auth)
+            .set("X-Emby-Token", &token)
             .call()
-            .map_err(|e| format!("Jellyfin API key check failed: {e}"))?;
-        let users: Vec<Value> = resp.into_json().map_err(|e| e.to_string())?;
-        let matched = users
-            .iter()
-            .find(|u| {
-                username.trim().is_empty()
-                    || u["Name"]
+        {
+            Ok(resp) => {
+                let users: Vec<Value> = resp.into_json().map_err(|e| e.to_string())?;
+                let matched = users
+                    .iter()
+                    .find(|u| {
+                        username.trim().is_empty()
+                            || u["Name"]
+                                .as_str()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(username.trim()))
+                    })
+                    .or_else(|| users.first());
+                (
+                    matched
+                        .and_then(|u| u["Id"].as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    matched
+                        .and_then(|u| u["Name"].as_str())
+                        .unwrap_or(if username.trim().is_empty() { "API Key" } else { username.trim() })
+                        .to_string(),
+                )
+            }
+            Err(_) => {
+                let resp = agent
+                    .get(&format!("{base}/Users/Me"))
+                    .set("Accept", "application/json")
+                    .set("Authorization", &auth)
+                    .set("X-Emby-Token", &token)
+                    .call()
+                    .map_err(|e| format_ureq_err("Jellyfin API key check failed", e))?;
+                let me: Value = resp.into_json().map_err(|e| e.to_string())?;
+                (
+                    me["Id"].as_str().unwrap_or("").to_string(),
+                    me["Name"]
                         .as_str()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(username.trim()))
-            })
-            .or_else(|| users.first());
-        let user_id = matched
-            .and_then(|u| u["Id"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let resolved_user = matched
-            .and_then(|u| u["Name"].as_str())
-            .unwrap_or(username)
-            .to_string();
+                        .unwrap_or(if username.trim().is_empty() { "Jellyfin" } else { username.trim() })
+                        .to_string(),
+                )
+            }
+        };
 
         return Ok(ServiceConfig {
             service: ServiceKind::Jellyfin,
@@ -84,17 +144,20 @@ pub fn connect(
     }
 
     if username.trim().is_empty() {
-        return Err("Provide Jellyfin username & password or an API key".into());
+        return Err("Provide Jellyfin username & password, or an API key".into());
     }
 
+    let auth = auth_header(None, &device_id);
     let resp = agent
         .post(&format!("{base}/Users/AuthenticateByName"))
-        .set("Authorization", &auth_header(None, &device_id))
+        .set("Accept", "application/json")
+        .set("Authorization", &auth)
+        .set("X-Emby-Authorization", &auth)
         .send_json(json!({
             "Username": username.trim(),
             "Pw": password,
         }))
-        .map_err(|e| format!("Jellyfin sign-in failed: {e}"))?;
+        .map_err(|e| format_ureq_err("Jellyfin sign-in failed", e))?;
 
     let body: Value = resp
         .into_json()
@@ -144,11 +207,14 @@ fn query_items(cfg: &ServiceConfig, search_term: &str, limit: usize) -> Result<V
         url.push_str(&urlencoding::encode(search_term.trim()));
     }
 
+    let auth = auth_header(Some(&cfg.token), device_id);
     let resp = http_agent()
         .get(&url)
-        .set("Authorization", &auth_header(Some(&cfg.token), device_id))
+        .set("Accept", "application/json")
+        .set("Authorization", &auth)
+        .set("X-Emby-Token", &cfg.token)
         .call()
-        .map_err(|e| format!("Jellyfin library request failed: {e}"))?;
+        .map_err(|e| format_ureq_err("Jellyfin library request failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let items = body["Items"].as_array().cloned().unwrap_or_default();
 

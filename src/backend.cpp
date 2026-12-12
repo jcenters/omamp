@@ -104,7 +104,9 @@ void Backend::runAsync(const QJsonObject &cmd, std::function<void(const QJsonObj
                     const QString err = reply.value(QStringLiteral("error")).toString();
                     if (!err.isEmpty()) {
                         guard->m_statusMessage = err;
+                        guard->m_lastError = err;
                         emit guard->statusChanged();
+                        emit guard->errorChanged();
                     }
                 }
                 if (onDone)
@@ -574,14 +576,29 @@ void Backend::rescanLocal() {
     });
 }
 
+void Backend::clearError() {
+    if (!m_lastError.isEmpty()) {
+        m_lastError.clear();
+        emit errorChanged();
+    }
+}
+
 void Backend::connectService(const QString &service, const QVariantMap &params) {
+    clearError();
     QJsonObject cmd = QJsonObject::fromVariantMap(params);
     cmd.insert(QStringLiteral("op"), QStringLiteral("connect_service"));
     cmd.insert(QStringLiteral("service"), service);
-    runAsync(cmd, [this](const QJsonObject &res) {
+    runAsync(cmd, [this, service](const QJsonObject &res) {
         if (res.value(QStringLiteral("ok")).toBool()) {
+            m_activeService = service;
+            m_activePlaylistId.clear();
             reloadServices();
             reloadLibrary();
+            refreshFromCore();
+            emit serviceConnected(service);
+        } else {
+            const QString err = res.value(QStringLiteral("error")).toString();
+            emit serviceConnectFailed(service, err.isEmpty() ? tr("Connection failed") : err);
         }
     });
 }

@@ -534,13 +534,15 @@ fn dispatch_op(
             };
 
             state.lock().unwrap().db.save_service_config(&cfg)?;
-            // Immediately sync library for server-backed services.
+            // Immediately sync library for server-backed and discovery services.
             let synced = match service {
-                ServiceKind::Jellyfin => services::jellyfin::fetch_library(&cfg, 500).unwrap_or_default(),
-                ServiceKind::Plex => services::plex::fetch_library(&cfg, 500).unwrap_or_default(),
-                ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500).unwrap_or_default(),
+                ServiceKind::Jellyfin => services::jellyfin::fetch_library(&cfg, 500)?,
+                ServiceKind::Plex => services::plex::fetch_library(&cfg, 500)?,
+                ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50).unwrap_or_default(),
-                _ => Vec::new(),
+                ServiceKind::YouTubeMusic => services::ytm::fetch_initial(Some(&cfg), 20)?,
+                ServiceKind::SoundCloud => services::soundcloud::search(Some(&cfg), "electronic", 20).unwrap_or_default(),
+                ServiceKind::Local => Vec::new(),
             };
             if !synced.is_empty() {
                 state
@@ -548,6 +550,14 @@ fn dispatch_op(
                     .unwrap()
                     .db
                     .replace_service_tracks(service, &synced)?;
+            }
+            {
+                let mut st = state.lock().unwrap();
+                st.status_message = format!(
+                    "Connected {} ({} tracks)",
+                    service.display_name(),
+                    synced.len()
+                );
             }
             let statuses = services::service_statuses(&state.lock().unwrap().db);
             Ok(json!({ "synced": synced.len(), "services": statuses }))
@@ -587,14 +597,16 @@ fn dispatch_op(
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 1000)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 1000)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50)?,
-                _ => Vec::new(),
+                ServiceKind::YouTubeMusic => services::ytm::fetch_initial(Some(&cfg), 20)?,
+                ServiceKind::SoundCloud => services::soundcloud::search(Some(&cfg), "electronic", 20)?,
+                ServiceKind::Local => Vec::new(),
             };
             let count = tracks.len();
-            state
-                .lock()
-                .unwrap()
-                .db
-                .replace_service_tracks(service, &tracks)?;
+            {
+                let mut st = state.lock().unwrap();
+                st.db.replace_service_tracks(service, &tracks)?;
+                st.status_message = format!("Synced {} ({count} tracks)", service.display_name());
+            }
             Ok(json!({ "synced": count }))
         }
         "remote_search" => {

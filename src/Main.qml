@@ -418,6 +418,14 @@ ApplicationWindow {
                             }
 
                             Button {
+                                visible: backend.searchQuery.trim() !== ""
+                                text: qsTr("Search")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.runRemoteSearch()
+                            }
+
+                            Button {
                                 visible: backend.activeService !== "all" && backend.activePlaylistId === ""
                                 text: backend.activeService === "local" ? qsTr("Add folder") : qsTr("Connect")
                                 flat: true
@@ -455,6 +463,39 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 1
                         color: theme.colors.selection
+                    }
+
+                    // Visible error banner whenever a connection or playback error occurs
+                    Rectangle {
+                        visible: backend.lastError !== ""
+                        Layout.fillWidth: true
+                        implicitHeight: mainErrRow.implicitHeight + 12
+                        color: theme.colors.darker_background || theme.background
+
+                        RowLayout {
+                            id: mainErrRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 12
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: theme.colors.red || theme.accent
+                                text: backend.lastError
+                            }
+
+                            Button {
+                                text: qsTr("Dismiss")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.clearError()
+                            }
+                        }
                     }
 
                     // Track list or empty state
@@ -625,14 +666,22 @@ ApplicationWindow {
                                 id: emptyActionBtn
                                 Layout.alignment: Qt.AlignHCenter
                                 visible: backend.activePlaylistId === ""
+                                readonly property var activeSvcObj: win.activeServiceObject()
+                                readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
                                 text: backend.activeService === "all" || backend.activeService === "local"
                                       ? qsTr("Add music folder")
+                                      : activeSvcConnected
+                                      ? qsTr("Sync %1").arg(win.serviceLabel(backend.activeService))
                                       : qsTr("Connect %1").arg(win.serviceLabel(backend.activeService))
                                 highlighted: true
                                 Material.roundedScale: theme.radius
                                 onClicked: {
-                                    var target = backend.activeService === "all" ? "local" : backend.activeService
-                                    serviceDialog.openFor(target, win.serviceLabel(target))
+                                    if (activeSvcConnected && backend.activeService !== "local") {
+                                        backend.syncService(backend.activeService)
+                                    } else {
+                                        const target = backend.activeService === "all" ? "local" : backend.activeService
+                                        serviceDialog.openFor(target, win.serviceLabel(target))
+                                    }
                                 }
                                 contentItem: Label {
                                     text: emptyActionBtn.text

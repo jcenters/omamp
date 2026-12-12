@@ -38,6 +38,7 @@ class Backend : public QObject {
     Q_PROPERTY(double levelLeft READ levelLeft NOTIFY telemetryChanged)
     Q_PROPERTY(double levelRight READ levelRight NOTIFY telemetryChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
 
     Q_PROPERTY(QString activeService READ activeService NOTIFY libraryChanged)
@@ -89,6 +90,7 @@ public:
     double levelLeft() const { return m_levelLeft; }
     double levelRight() const { return m_levelRight; }
     QString statusMessage() const { return m_statusMessage; }
+    QString lastError() const { return m_lastError; }
     bool busy() const { return m_busyCount > 0; }
 
     QString activeService() const { return m_activeService; }
@@ -164,6 +166,7 @@ public:
     Q_INVOKABLE void startPlexPin();
     Q_INVOKABLE void pollPlexPin();
     Q_INVOKABLE void fetchLyricsForCurrent();
+    Q_INVOKABLE void clearError();
 
     // Helper for QML time display
     Q_INVOKABLE QString formatDuration(qint64 ms) const;
@@ -175,7 +178,10 @@ signals:
     void playbackChanged();
     void telemetryChanged();
     void statusChanged();
+    void errorChanged();
     void busyChanged();
+    void serviceConnected(const QString &service);
+    void serviceConnectFailed(const QString &service, const QString &error);
     void libraryChanged();
     void queueChanged();
     void playlistsChanged();
@@ -228,6 +234,7 @@ private:
     double m_levelLeft = 0.0;
     double m_levelRight = 0.0;
     QString m_statusMessage;
+    QString m_lastError;
     int m_busyCount = 0;
 
     QString m_activeService = QStringLiteral("all");

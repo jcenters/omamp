@@ -4,9 +4,23 @@ use serde_json::{json, Value};
 
 use crate::model::{ServiceConfig, ServiceKind, Track};
 
+fn normalize_browser(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "" => String::new(),
+        "google chrome" | "chrome" => "chrome".to_string(),
+        "chromium" => "chromium".to_string(),
+        "brave" | "brave browser" => "brave".to_string(),
+        "firefox" | "mozilla firefox" => "firefox".to_string(),
+        "edge" | "microsoft edge" => "edge".to_string(),
+        "vivaldi" => "vivaldi".to_string(),
+        "opera" => "opera".to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Configures YouTube Music. Uses `yt-dlp` for metadata search and direct audio stream
-/// extraction, with optional browser cookie profile (e.g. `chromium`, `firefox`) for
-/// private playlists and YouTube Music Premium audio quality.
+/// extraction, with optional browser cookie profile (e.g. `chromium`, `chrome`, `firefox`).
 pub fn connect(cookies_from_browser: &str) -> Result<ServiceConfig, String> {
     let ok = Command::new("yt-dlp")
         .arg("--version")
@@ -16,7 +30,7 @@ pub fn connect(cookies_from_browser: &str) -> Result<ServiceConfig, String> {
     if !ok {
         return Err("yt-dlp is not installed on PATH (install yt-dlp to enable YouTube Music)".into());
     }
-    let browser = cookies_from_browser.trim().to_string();
+    let browser = normalize_browser(cookies_from_browser);
     let label = if browser.is_empty() {
         "Public (yt-dlp)".to_string()
     } else {
@@ -31,38 +45,34 @@ pub fn connect(cookies_from_browser: &str) -> Result<ServiceConfig, String> {
     })
 }
 
+/// Fetches a starter discovery mix when connecting or syncing with an empty search box.
+pub fn fetch_initial(cfg: Option<&ServiceConfig>, limit: usize) -> Result<Vec<Track>, String> {
+    search(cfg, "top music hits official audio", limit)
+}
+
 pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<Vec<Track>, String> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
     }
     let count = limit.clamp(1, 25);
-    let mut cmd = Command::new("yt-dlp");
-    cmd.args([
-        "--flat-playlist",
-        "--dump-json",
-        "--no-warnings",
-        "--skip-download",
-    ]);
-    if let Some(browser) = cfg
+    let browser = cfg
         .and_then(|c| c.extra["cookies_from_browser"].as_str())
-        .filter(|b| !b.is_empty())
-    {
-        cmd.args(["--cookies-from-browser", browser]);
-    }
-    cmd.arg(format!("ytsearch{count}:{q}"));
+        .map(normalize_browser)
+        .unwrap_or_default();
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to invoke yt-dlp: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("YouTube Music search failed: {}", err.trim()));
-    }
+    // Run with browser cookies if configured; fall back cleanly to public yt-dlp if the browser
+    // profile doesn't exist or its keyring is locked.
+    let out = run_ytdlp_search(&browser, q, count).or_else(|err| {
+        if !browser.is_empty() {
+            run_ytdlp_search("", q, count)
+        } else {
+            Err(err)
+        }
+    })?;
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let mut tracks = Vec::new();
-    for line in stdout.lines() {
+    for line in out.lines() {
         if let Ok(v) = serde_json::from_str::<Value>(line) {
             if let Some(t) = map_entry(&v) {
                 tracks.push(t);
@@ -72,6 +82,29 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
     Ok(tracks)
 }
 
+fn run_ytdlp_search(browser: &str, query: &str, count: usize) -> Result<String, String> {
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args([
+        "--flat-playlist",
+        "--dump-json",
+        "--no-warnings",
+        "--skip-download",
+    ]);
+    if !browser.is_empty() {
+        cmd.args(["--cookies-from-browser", browser]);
+    }
+    cmd.arg(format!("ytsearch{count}:{query}"));
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to invoke yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("YouTube Music search failed: {}", err.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 /// Resolves a direct playable audio URL for a YouTube / YouTube Music video ID.
 pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<String, String> {
     let target = if video_id.starts_with("http://") || video_id.starts_with("https://") {
@@ -79,6 +112,21 @@ pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<Str
     } else {
         format!("https://music.youtube.com/watch?v={video_id}")
     };
+    let browser = cfg
+        .and_then(|c| c.extra["cookies_from_browser"].as_str())
+        .map(normalize_browser)
+        .unwrap_or_default();
+
+    run_ytdlp_stream(&browser, &target).or_else(|err| {
+        if !browser.is_empty() {
+            run_ytdlp_stream("", &target)
+        } else {
+            Err(err)
+        }
+    })
+}
+
+fn run_ytdlp_stream(browser: &str, target: &str) -> Result<String, String> {
     let mut cmd = Command::new("yt-dlp");
     cmd.args([
         "-f",
@@ -87,13 +135,10 @@ pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<Str
         "--no-warnings",
         "--no-playlist",
     ]);
-    if let Some(browser) = cfg
-        .and_then(|c| c.extra["cookies_from_browser"].as_str())
-        .filter(|b| !b.is_empty())
-    {
+    if !browser.is_empty() {
         cmd.args(["--cookies-from-browser", browser]);
     }
-    cmd.arg(&target);
+    cmd.arg(target);
 
     let out = cmd
         .output()

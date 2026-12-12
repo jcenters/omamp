@@ -8,15 +8,24 @@ const PRODUCT: &str = "Omamp";
 const VERSION: &str = "0.1.0";
 
 fn clean_base(url: &str) -> Result<String, String> {
-    let s = url.trim().trim_end_matches('/');
+    let mut s = url.trim().to_string();
     if s.is_empty() {
-        return Err("Plex server URL is required".into());
+        return Err("Plex server URL is required (e.g. http://192.168.1.101:32400)".into());
     }
-    if s.starts_with("http://") || s.starts_with("https://") {
-        Ok(s.to_string())
-    } else {
-        Ok(format!("http://{s}"))
+    if let Some((before_hash, _)) = s.split_once('#') {
+        s = before_hash.to_string();
     }
+    if let Some((before_q, _)) = s.split_once('?') {
+        s = before_q.to_string();
+    }
+    if !s.starts_with("http://") && !s.starts_with("https://") {
+        s = format!("http://{s}");
+    }
+    let lower = s.to_ascii_lowercase();
+    if let Some(pos) = lower.find("/web") {
+        s.truncate(pos);
+    }
+    Ok(s.trim_end_matches('/').to_string())
 }
 
 fn http_agent() -> ureq::Agent {
