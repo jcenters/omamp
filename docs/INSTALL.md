@@ -25,12 +25,6 @@ The first build takes a few minutes. When it finishes, Omamp is in the app launc
 sudo pacman -S omamp
 ```
 
-### From the AUR (once it is published)
-
-```bash
-yay -S omamp
-```
-
 ## 2. Start it
 
 Press `Super + Space`, type **Omamp**, and press Enter. Or run `omamp` in a terminal.
