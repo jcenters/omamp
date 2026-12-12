@@ -1295,13 +1295,19 @@ ApplicationWindow {
                             Button {
                                 id: playButton
                                 objectName: "playButton"
-                                highlighted: true
                                 implicitWidth: 44
-                                implicitHeight: 36
+                                implicitHeight: 34
+                                topInset: 0
+                                bottomInset: 0
+                                leftInset: 0
+                                rightInset: 0
                                 padding: 0
-                                Material.roundedScale: theme.radius
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.togglePlay()
+                                background: Rectangle {
+                                    radius: Math.min(4, theme.radius)
+                                    color: playButton.pressed ? Qt.darker(theme.accent, 1.15) : theme.accent
+                                }
                                 contentItem: Item {
                                     IconGlyph {
                                         objectName: "playGlyph"

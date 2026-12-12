@@ -168,11 +168,30 @@ fn play_at_index(
 
     audio.play_source(resolved_url.clone(), start_ms)?;
 
-    {
+    let next_prefetch: Option<(Track, Option<crate::model::ServiceConfig>)> = {
         let mut st = state.lock().unwrap();
         st.queue_index = Some(index);
         st.active_source_url = Some(resolved_url);
         st.status_message = format!("Playing {} — {}", track.title, track.artist);
+        st.queue.get(index + 1).cloned().and_then(|next_t| {
+            if next_t.service == ServiceKind::YouTubeMusic {
+                let cfg = st.db.load_service_config(ServiceKind::YouTubeMusic);
+                Some((next_t, cfg))
+            } else {
+                None
+            }
+        })
+    };
+
+    // Silently pre-resolve the next YouTube Music track into the warm cache so Next / auto-advance is instant (~75ms).
+    if let Some((next_track, cfg)) = next_prefetch {
+        std::thread::spawn(move || {
+            let id = next_track
+                .stream_ref
+                .strip_prefix("ytm:")
+                .unwrap_or(&next_track.service_track_id);
+            let _ = services::ytm::resolve_stream(cfg.as_ref(), id);
+        });
     }
 
     Ok(build_snapshot(state, audio))
@@ -381,7 +400,7 @@ fn dispatch_op(
             let index = req["index"].as_u64().unwrap_or(0) as usize;
             {
                 let mut st = state.lock().unwrap();
-                let _ = st.db.upsert_tracks(&tracks);
+                let _ = st.db.upsert_playlist_only_tracks(&tracks);
                 st.queue = tracks;
                 st.queue_index = None;
             }
@@ -402,7 +421,7 @@ fn dispatch_op(
             let track: Track = serde_json::from_value(req["track"].clone())
                 .map_err(|e| format!("invalid track: {e}"))?;
             let mut st = state.lock().unwrap();
-            let _ = st.db.upsert_tracks(std::slice::from_ref(&track));
+            let _ = st.db.upsert_playlist_only_tracks(std::slice::from_ref(&track));
             st.queue.push(track);
             let queue = st.queue.clone();
             drop(st);

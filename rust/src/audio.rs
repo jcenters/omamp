@@ -209,11 +209,66 @@ impl AudioEngine {
             source.strip_prefix("ytdlp://").map(|u| (None, u))
         };
 
-        let (feeder_opt, mut decoder) = if let Some((browser_opt, target)) = ytdlp_spec {
+        let (feeder_opt, mut decoder) = if let Some(rest) = source.strip_prefix("direct-http://") {
+            let (hdr_b64, url) = rest
+                .split_once('|')
+                .ok_or_else(|| "Malformed direct-http stream ref".to_string())?;
+            let hdr_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, hdr_b64)
+                .unwrap_or_default();
+            let hdr_str = String::from_utf8_lossy(&hdr_bytes).to_string();
+
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "100000",
+                "-fflags",
+                "nobuffer",
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_delay_max",
+                "3",
+            ]);
+            if !hdr_str.is_empty() {
+                cmd.args(["-headers", &hdr_str]);
+            }
+            if start_ms > 0 {
+                let secs = format!("{:.3}", start_ms as f64 / 1000.0);
+                cmd.args(["-ss", &secs]);
+            }
+            cmd.args([
+                "-i",
+                url,
+                "-vn",
+                "-f",
+                "f32le",
+                "-acodec",
+                "pcm_f32le",
+                "-ar",
+                &SAMPLE_RATE.to_string(),
+                "-ac",
+                "2",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+            let dec = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
+            (None, dec)
+        } else if let Some((browser_opt, target)) = ytdlp_spec {
             let mut ytdlp = Command::new("yt-dlp");
             ytdlp.args([
                 "-f",
-                "bestaudio[ext=m4a]/bestaudio/best",
+                "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
                 "--no-warnings",
                 "--no-playlist",
             ]);
@@ -234,7 +289,19 @@ impl AudioEngine {
                 .ok_or_else(|| "Failed to attach yt-dlp stdout".to_string())?;
 
             let mut ff = Command::new("ffmpeg");
-            ff.args(["-nostdin", "-v", "error", "-i", "pipe:0"]);
+            ff.args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "100000",
+                "-fflags",
+                "nobuffer",
+                "-i",
+                "pipe:0",
+            ]);
             if start_ms > 0 {
                 let secs = format!("{:.3}", start_ms as f64 / 1000.0);
                 ff.args(["-ss", &secs]);
@@ -261,7 +328,17 @@ impl AudioEngine {
             (Some(feeder), dec)
         } else {
             let mut cmd = Command::new("ffmpeg");
-            cmd.args(["-nostdin", "-v", "error"]);
+            cmd.args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "100000",
+                "-fflags",
+                "nobuffer",
+            ]);
             if start_ms > 0 {
                 let secs = format!("{:.3}", start_ms as f64 / 1000.0);
                 cmd.args(["-ss", &secs]);

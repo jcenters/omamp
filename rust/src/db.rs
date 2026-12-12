@@ -46,7 +46,8 @@ impl Database {
                 bitrate_kbps INTEGER,
                 sample_rate_hz INTEGER,
                 format TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                in_library INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_tracks_service ON tracks(service);
 
@@ -75,9 +76,13 @@ impl Database {
         )
         .map_err(|e| format!("init schema: {e}"))?;
 
-        // Safe migration for existing databases created before remote_id existed.
+        // Safe migrations for existing databases.
         let _ = conn.execute(
             "ALTER TABLE playlists ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE tracks ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1",
             [],
         );
 
@@ -171,16 +176,25 @@ impl Database {
     }
 
     pub fn upsert_tracks(&mut self, tracks: &[Track]) -> Result<(), String> {
+        self.upsert_tracks_with_flag(tracks, true)
+    }
+
+    pub fn upsert_playlist_only_tracks(&mut self, tracks: &[Track]) -> Result<(), String> {
+        self.upsert_tracks_with_flag(tracks, false)
+    }
+
+    fn upsert_tracks_with_flag(&mut self, tracks: &[Track], in_library: bool) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         let now = Self::now_secs();
+        let flag: i64 = if in_library { 1 } else { 0 };
         {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO tracks (
                         id, service, service_track_id, title, artist, album,
                         duration_ms, track_number, year, art_url, stream_ref,
-                        bitrate_kbps, sample_rate_hz, format, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                        bitrate_kbps, sample_rate_hz, format, updated_at, in_library
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                     ON CONFLICT(id) DO UPDATE SET
                         title = excluded.title,
                         artist = excluded.artist,
@@ -193,7 +207,8 @@ impl Database {
                         bitrate_kbps = excluded.bitrate_kbps,
                         sample_rate_hz = excluded.sample_rate_hz,
                         format = excluded.format,
-                        updated_at = excluded.updated_at",
+                        updated_at = excluded.updated_at,
+                        in_library = MAX(tracks.in_library, excluded.in_library)",
                 )
                 .map_err(|e| e.to_string())?;
 
@@ -213,7 +228,8 @@ impl Database {
                     t.bitrate_kbps.map(|v| v as i64),
                     t.sample_rate_hz.map(|v| v as i64),
                     t.format,
-                    now
+                    now,
+                    flag
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -260,14 +276,14 @@ impl Database {
             (Some(_), true) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
-                 FROM tracks WHERE service = ?1
+                 FROM tracks WHERE in_library = 1 AND service = ?1
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
             (Some(_), false) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
-                 FROM tracks WHERE service = ?1
+                 FROM tracks WHERE in_library = 1 AND service = ?1
                    AND (LOWER(title) LIKE ?2 OR LOWER(artist) LIKE ?2 OR LOWER(album) LIKE ?2)
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
@@ -275,7 +291,7 @@ impl Database {
             (None, true) => {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
-                 FROM tracks
+                 FROM tracks WHERE in_library = 1
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
@@ -283,7 +299,8 @@ impl Database {
                 "SELECT id, service, service_track_id, title, artist, album, duration_ms,
                         track_number, year, art_url, stream_ref, bitrate_kbps, sample_rate_hz, format
                  FROM tracks
-                 WHERE LOWER(title) LIKE ?1 OR LOWER(artist) LIKE ?1 OR LOWER(album) LIKE ?1
+                 WHERE in_library = 1
+                   AND (LOWER(title) LIKE ?1 OR LOWER(artist) LIKE ?1 OR LOWER(album) LIKE ?1)
                  ORDER BY LOWER(artist), LOWER(album), COALESCE(track_number, 9999), LOWER(title)
                  LIMIT 2000"
             }
@@ -329,7 +346,7 @@ impl Database {
     pub fn count_tracks(&self, service: ServiceKind) -> usize {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM tracks WHERE service = ?1",
+                "SELECT COUNT(*) FROM tracks WHERE in_library = 1 AND service = ?1",
                 [service.as_str()],
                 |r| r.get::<_, i64>(0),
             )
@@ -453,7 +470,8 @@ impl Database {
     }
 
     pub fn replace_playlist_tracks(&mut self, playlist_id: &str, tracks: &[Track]) -> Result<(), String> {
-        self.upsert_tracks(tracks)?;
+        // Keep playlist tracks out of the global All Music library unless they already live there.
+        self.upsert_playlist_only_tracks(tracks)?;
         self.conn
             .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [playlist_id])
             .map_err(|e| format!("clear playlist items: {e}"))?;
@@ -520,7 +538,7 @@ impl Database {
     }
 
     pub fn add_track_to_playlist(&mut self, playlist_id: &str, track: &Track) -> Result<(), String> {
-        self.upsert_tracks(std::slice::from_ref(track))?;
+        self.upsert_playlist_only_tracks(std::slice::from_ref(track))?;
         let next_pos: i64 = self
             .conn
             .query_row(

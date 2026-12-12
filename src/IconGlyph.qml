@@ -34,16 +34,17 @@ Item {
 
             const n = root.name
             if (n === "play") {
+                // Optically centered right-pointing triangle (visual center sits at 50%).
                 ctx.beginPath()
                 ctx.moveTo(w * 0.28, h * 0.16)
-                ctx.lineTo(w * 0.84, h * 0.50)
+                ctx.lineTo(w * 0.80, h * 0.50)
                 ctx.lineTo(w * 0.28, h * 0.84)
                 ctx.closePath()
                 ctx.fill()
             } else if (n === "pause") {
-                const bw = Math.max(2, w * 0.22)
-                ctx.fillRect(w * 0.22, h * 0.18, bw, h * 0.64)
-                ctx.fillRect(w * 0.78 - bw, h * 0.18, bw, h * 0.64)
+                const bw = Math.max(2, w * 0.20)
+                ctx.fillRect(w * 0.24, h * 0.18, bw, h * 0.64)
+                ctx.fillRect(w * 0.76 - bw, h * 0.18, bw, h * 0.64)
             } else if (n === "prev") {
                 const bw = Math.max(2, w * 0.14)
                 ctx.fillRect(w * 0.18, h * 0.22, bw, h * 0.56)
