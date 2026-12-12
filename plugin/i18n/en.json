@@ -7,5 +7,7 @@
   "play": "Play",
   "pause": "Pause",
   "previous": "Previous",
-  "next": "Next"
+  "next": "Next",
+  "visualizer": "Visualizer",
+  "auto": "Auto"
 }

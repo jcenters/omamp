@@ -427,9 +427,9 @@ void DotMatrixDisplay::rebuildGridDimensions() {
     if (m_compact) {
         m_pitch = std::clamp(std::floor(std::min(w / 38.0f, h / 14.0f)), 5.0f, 8.0f);
     } else {
-        // Aim for ~96-128 columns on standard desktop windows while keeping crisp circular LEDs.
-        const float ideal = std::min(w / 108.0f, h / 66.0f);
-        m_pitch = std::clamp(std::round(ideal), 9.0f, 13.0f);
+        // Aim for ~96-128 columns on standard desktop windows, scaling down smoothly for small Hyprland tiles.
+        const float ideal = std::min(w / 104.0f, h / 64.0f);
+        m_pitch = std::clamp(std::round(ideal), 6.0f, 13.0f);
     }
 
     const int newCols = std::max(12, static_cast<int>(std::floor(w / m_pitch)));
@@ -1107,7 +1107,11 @@ void DotMatrixDisplay::renderFooter(int topRow) {
     drawPlayPauseIcon3x5(2, topRow, m_accentRgb, 0.85f);
     drawMiniText3x5(7, topRow, m_timeText, m_fgRgb, 0.62f);
 
-    // Right: mode index + name (flashes bright accent for ~1.5s when switched via `v` or `1`-`8`).
+    int timeCols = 7;
+    for (const QChar qc : m_timeText)
+        timeCols += (qc == QLatin1Char(' ')) ? 2 : 4;
+
+    // Right: mode index + name (flashes bright accent for ~1.5s when switched via `v`, bar, or IPC).
     const QString modeLabel = QString::number(m_styleIndex + 1) + QStringLiteral("/")
                               + QString::number(ModeCount) + QStringLiteral(" ") + modeName(m_styleIndex);
     int labelCols = 0;
@@ -1117,10 +1121,10 @@ void DotMatrixDisplay::renderFooter(int topRow) {
         labelCols -= 1;
 
     const int rightStart = m_cols - 2 - labelCols;
-    if (rightStart > 58 || m_cols >= 68) {
+    if (rightStart > timeCols + 2) {
         const RGB col = (m_modeFlash > 0.05f) ? m_accentRgb : m_fgRgb;
         const float inten = 0.60f + 0.38f * m_modeFlash;
-        drawMiniText3x5(std::max(2, rightStart), topRow, modeLabel, col, inten);
+        drawMiniText3x5(rightStart, topRow, modeLabel, col, inten);
     }
 }
 

@@ -7,8 +7,8 @@ ApplicationWindow {
     id: win
     width: miniMode ? 440 : 1120
     height: miniMode ? 132 : 720
-    minimumWidth: miniMode ? 360 : 760
-    minimumHeight: miniMode ? 120 : 500
+    minimumWidth: miniMode ? 360 : 420
+    minimumHeight: miniMode ? 120 : 320
     visible: true
     title: backend.hasTrack ? (backend.trackTitle + " — Omamp") : "Omamp"
     color: theme.background
@@ -22,12 +22,39 @@ ApplicationWindow {
     // Right contextual panel tab: 0 Now Playing, 1 Lyrics, 2 EQ, 3 Queue
     property int drawerTab: 0
     property bool drawerOpen: true
+    property bool drawerManualInNarrow: false
+    property bool sidebarManualInNarrow: false
+    readonly property bool narrowWindow: win.width < 920
+    readonly property bool ultraNarrow: win.width < 600
+    readonly property bool shortWindow: win.height < 600
+    readonly property bool effectiveDrawerOpen: narrowWindow ? (drawerOpen && drawerManualInNarrow) : drawerOpen
+    readonly property bool effectiveSidebarOpen: ultraNarrow ? sidebarManualInNarrow : true
     property bool miniMode: false
-    property int visualizerStyle: 0 // 0: Spectrum, 1: Reactor, 2: Terrain, 3: Plasma, 4: Galaxy, 5: Waveform, 6: Sparks, 7: Cascade
+    readonly property int visualizerStyle: backend.visualizerStyle
     property bool ambientAutoActive: false
     property bool ambientManualPinned: false
     readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
                                           && !win.typing && !win.miniMode && !helpPopup.opened
+
+    function toggleDrawer() {
+        if (narrowWindow) {
+            if (effectiveDrawerOpen) {
+                drawerManualInNarrow = false
+            } else {
+                drawerOpen = true
+                drawerManualInNarrow = true
+            }
+        } else {
+            drawerOpen = !drawerOpen
+        }
+    }
+
+    function openDrawerTab(tab) {
+        drawerOpen = true
+        if (narrowWindow)
+            drawerManualInNarrow = true
+        drawerTab = tab
+    }
     property var pendingTrackForPlaylist: null
     property var pendingPrefetchTrack: null
 
@@ -111,6 +138,15 @@ ApplicationWindow {
         onTriggered: win.ambientAutoActive = true
     }
 
+    // Optional auto-cycle mode while in idle visualizer (toggled via bar plugin, CLI, or Alt+V).
+    Timer {
+        id: visualizerAutoCycleTimer
+        interval: 28000
+        repeat: true
+        running: win.ambientActive && backend.visualizerAutoCycle
+        onTriggered: backend.cycleVisualizer(1)
+    }
+
     // cliamp-compatible keyboard shortcuts (single-key bindings pause while typing).
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePlay() }
     Shortcut { sequence: "s"; enabled: !win.typing; onActivated: backend.stop() }
@@ -149,24 +185,25 @@ ApplicationWindow {
 
     // Playlist, queue, EQ, lyrics, visualizer (cliamp parity)
     Shortcut { sequence: "a"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: backend.enqueueTrack(backend.tracks[trackList.currentIndex]) }
-    Shortcut { sequence: "Shift+A"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 3 } }
+    Shortcut { sequence: "Shift+A"; enabled: !win.typing; onActivated: win.openDrawerTab(3) }
     Shortcut { sequence: "w"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: { win.pendingTrackForPlaylist = backend.tracks[trackList.currentIndex]; addToPlaylistPopup.open() } }
     Shortcut { sequence: "x"; enabled: !win.typing && backend.activePlaylistId !== "" && trackList.currentIndex >= 0; onActivated: backend.removeTrackFromPlaylist(backend.activePlaylistId, trackList.currentIndex) }
     Shortcut { sequence: "o"; enabled: !win.typing; onActivated: backend.chooseLocalFolder() }
-    Shortcut { sequence: "e"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(1) } }
-    Shortcut { sequence: "Alt+E"; enabled: !win.typing; onActivated: { win.drawerOpen = true; win.drawerTab = 2; backend.cycleEqPreset(-1) } }
-    Shortcut { sequence: "y"; enabled: !win.typing; onActivated: { if (win.drawerOpen && win.drawerTab === 1) win.drawerTab = 0; else { win.drawerOpen = true; win.drawerTab = 1 } } }
-    Shortcut { sequence: "v"; enabled: !win.typing; onActivated: win.visualizerStyle = (win.visualizerStyle + 1) % 8 }
+    Shortcut { sequence: "e"; enabled: !win.typing; onActivated: { win.openDrawerTab(2); backend.cycleEqPreset(1) } }
+    Shortcut { sequence: "Alt+E"; enabled: !win.typing; onActivated: { win.openDrawerTab(2); backend.cycleEqPreset(-1) } }
+    Shortcut { sequence: "y"; enabled: !win.typing; onActivated: { if (win.effectiveDrawerOpen && win.drawerTab === 1) win.drawerTab = 0; else win.openDrawerTab(1) } }
+    Shortcut { sequence: "v"; enabled: !win.typing; onActivated: backend.cycleVisualizer(1) }
+    Shortcut { sequence: "Alt+V"; enabled: !win.typing; onActivated: backend.toggleVisualizerAutoCycle() }
     Shortcut { sequence: "Shift+V"; enabled: !win.typing; onActivated: { win.ambientManualPinned = !win.ambientManualPinned; if (!win.ambientManualPinned) win.ambientAutoActive = false } }
-    Shortcut { sequence: "1"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 0 }
-    Shortcut { sequence: "2"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 1 }
-    Shortcut { sequence: "3"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 2 }
-    Shortcut { sequence: "4"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 3 }
-    Shortcut { sequence: "5"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 4 }
-    Shortcut { sequence: "6"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 5 }
-    Shortcut { sequence: "7"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 6 }
-    Shortcut { sequence: "8"; enabled: win.ambientActive; onActivated: win.visualizerStyle = 7 }
-    Shortcut { sequence: "Ctrl+B"; onActivated: win.drawerOpen = !win.drawerOpen }
+    Shortcut { sequence: "1"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(0) }
+    Shortcut { sequence: "2"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(1) }
+    Shortcut { sequence: "3"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(2) }
+    Shortcut { sequence: "4"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(3) }
+    Shortcut { sequence: "5"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(4) }
+    Shortcut { sequence: "6"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(5) }
+    Shortcut { sequence: "7"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(6) }
+    Shortcut { sequence: "8"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(7) }
+    Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleDrawer() }
     Shortcut { sequence: "Ctrl+M"; onActivated: win.miniMode = !win.miniMode }
 
     // Provider quick-switches (Shift+letter, matching cliamp)
@@ -224,14 +261,15 @@ ApplicationWindow {
                 // Left Navigation Rail: Sources + Mixed Playlists
                 // ------------------------------------------------------------
                 Rectangle {
-                    Layout.preferredWidth: 236
+                    visible: win.effectiveSidebarOpen
+                    Layout.preferredWidth: win.width < 760 ? 156 : win.width < 980 ? 184 : 226
                     Layout.fillHeight: true
                     color: theme.colors.darker_background || theme.background
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 10
+                        anchors.margins: win.shortWindow ? 8 : 10
+                        spacing: win.shortWindow ? 4 : 8
 
                         // App wordmark + connect shortcut
                         RowLayout {
@@ -275,7 +313,7 @@ ApplicationWindow {
                         // All Music item
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: 34
+                            implicitHeight: win.shortWindow ? 27 : 33
                             radius: Math.min(4, theme.radius)
                             color: (backend.activeService === "all" && backend.activePlaylistId === "")
                                    ? theme.colors.selection : "transparent"
@@ -316,7 +354,7 @@ ApplicationWindow {
                                 readonly property bool selected: backend.activeService === modelData.service
                                                                  && backend.activePlaylistId === ""
                                 Layout.fillWidth: true
-                                implicitHeight: 34
+                                implicitHeight: win.shortWindow ? 27 : 33
                                 radius: Math.min(4, theme.radius)
                                 color: selected ? theme.colors.selection : "transparent"
 
@@ -517,6 +555,7 @@ ApplicationWindow {
 
                 // Vertical hairline divider
                 Rectangle {
+                    visible: win.effectiveSidebarOpen
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: theme.colors.selection
@@ -526,160 +565,222 @@ ApplicationWindow {
                 // Center Library / Track List Pane
                 // ------------------------------------------------------------
                 ColumnLayout {
+                    id: middlePane
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: 0
 
-                    // Top toolbar: title + search + actions + drawer tabs
+                    readonly property bool stackedToolbar: middlePane.width < 520
+
+                    // Top toolbar: title + search + actions + drawer toggle (stacks cleanly on narrow tiles)
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: 56
+                        implicitHeight: middlePane.stackedToolbar ? Math.max(96, toolbarCol.implicitHeight + 16) : 56
                         color: theme.background
 
-                        RowLayout {
+                        ColumnLayout {
+                            id: toolbarCol
                             anchors.fill: parent
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 16
-                            spacing: 10
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.topMargin: middlePane.stackedToolbar ? 8 : 0
+                            anchors.bottomMargin: middlePane.stackedToolbar ? 8 : 0
+                            spacing: 6
 
-                            Label {
-                                objectName: "viewHeading"
-                                text: {
-                                    if (backend.activePlaylistId !== "") {
-                                        for (let i = 0; i < backend.playlists.length; ++i) {
-                                            if (backend.playlists[i].id === backend.activePlaylistId)
-                                                return backend.playlists[i].name
-                                        }
-                                    }
-                                    return win.serviceLabel(backend.activeService)
-                                }
-                                font.pixelSize: 18
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                text: qsTr("%Ln tracks", "", backend.tracks.length)
-                                font.pixelSize: 12
-                                color: theme.colors.muted || theme.foreground
-                            }
-
-                            // Flat Omarchy search box (no Material floating label that clips inside the 56px bar)
-                            Rectangle {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.maximumWidth: 340
-                                Layout.preferredHeight: 34
-                                radius: Math.min(4, theme.radius)
-                                color: theme.colors.darker_background || theme.background
-                                border.color: searchField.activeFocus ? theme.accent : theme.colors.selection
-                                border.width: 1
-                                clip: true
+                                Layout.fillHeight: !middlePane.stackedToolbar
+                                spacing: 8
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 6
-                                    spacing: 6
+                                // Compact sidebar toggle button when window is ultra-narrow (< 600px)
+                                Rectangle {
+                                    visible: win.ultraNarrow
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    radius: Math.min(4, theme.radius)
+                                    color: sideToggleHover.hovered ? theme.colors.selection : "transparent"
 
-                                    Item {
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        clip: true
+                                    HoverHandler { id: sideToggleHover }
 
-                                        TextInput {
-                                            id: searchField
-                                            objectName: "searchField"
-                                            anchors.fill: parent
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            color: theme.foreground
-                                            selectionColor: theme.colors.selection
-                                            selectedTextColor: theme.foreground
-                                            font.pixelSize: 13
-                                            clip: true
-                                            text: backend.searchQuery
-                                            onTextEdited: backend.setSearchQuery(text)
-                                            onAccepted: backend.runRemoteSearch()
-                                            Keys.onEscapePressed: focus = false
-                                        }
-
-                                        Label {
-                                            anchors.fill: parent
-                                            verticalAlignment: Text.AlignVCenter
-                                            visible: searchField.text.length === 0
-                                            text: qsTr("Filter or press Enter to search service")
-                                            font.pixelSize: 13
-                                            color: theme.colors.muted || theme.foreground
-                                            elide: Text.ElideRight
-                                        }
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "☰"
+                                        font.pixelSize: 13
+                                        color: theme.foreground
                                     }
 
-                                    Rectangle {
-                                        visible: searchField.text.length > 0
-                                        implicitWidth: 20
-                                        implicitHeight: 20
-                                        radius: Math.min(4, theme.radius)
-                                        color: clearSearchHover.hovered ? theme.colors.selection : "transparent"
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: win.sidebarManualInNarrow = !win.sidebarManualInNarrow
+                                    }
+                                }
 
-                                        HoverHandler { id: clearSearchHover }
-
-                                        IconGlyph {
-                                            anchors.centerIn: parent
-                                            name: "close"
-                                            size: 11
-                                            color: theme.colors.muted || theme.foreground
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                searchField.text = ""
-                                                backend.setSearchQuery("")
+                                Label {
+                                    objectName: "viewHeading"
+                                    Layout.maximumWidth: middlePane.stackedToolbar
+                                                         ? Math.max(120, middlePane.width * 0.45)
+                                                         : Math.max(110, middlePane.width * 0.30)
+                                    text: {
+                                        if (backend.activePlaylistId !== "") {
+                                            for (let i = 0; i < backend.playlists.length; ++i) {
+                                                if (backend.playlists[i].id === backend.activePlaylistId)
+                                                    return backend.playlists[i].name
                                             }
                                         }
+                                        return win.serviceLabel(backend.activeService)
                                     }
+                                    font.pixelSize: middlePane.width < 460 ? 15 : 18
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    visible: middlePane.width >= 380
+                                    text: qsTr("%Ln tracks", "", backend.tracks.length)
+                                    font.pixelSize: 12
+                                    color: theme.colors.muted || theme.foreground
+                                }
+
+                                Item {
+                                    visible: middlePane.stackedToolbar
+                                    Layout.fillWidth: true
+                                }
+
+                                // Inline search box when middle pane is wide enough (>= 520px)
+                                Item {
+                                    id: inlineSearchHost
+                                    visible: !middlePane.stackedToolbar
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 160
+                                    Layout.maximumWidth: 340
+                                    Layout.preferredHeight: 34
+                                }
+
+                                Button {
+                                    visible: backend.searchQuery.trim() !== ""
+                                    text: qsTr("Search")
+                                    flat: true
+                                    Material.roundedScale: theme.radius
+                                    onClicked: backend.runRemoteSearch()
+                                }
+
+                                Button {
+                                    visible: backend.activeService !== "all" && backend.activePlaylistId === ""
+                                    text: backend.activeService === "local" ? qsTr("Add folder") : qsTr("Connect")
+                                    flat: true
+                                    Material.roundedScale: theme.radius
+                                    onClicked: serviceDialog.openFor(backend.activeService, win.serviceLabel(backend.activeService))
+                                }
+
+                                Button {
+                                    visible: backend.activeService !== "all" && backend.activePlaylistId === ""
+                                             && backend.activeService !== "soundcloud" && middlePane.width >= 440
+                                    text: qsTr("Refresh")
+                                    flat: true
+                                    Material.roundedScale: theme.radius
+                                    onClicked: backend.syncService(backend.activeService)
+                                }
+
+                                Button {
+                                    visible: backend.activePlaylistId !== ""
+                                    text: qsTr("Delete")
+                                    flat: true
+                                    Material.roundedScale: theme.radius
+                                    onClicked: backend.deletePlaylist(backend.activePlaylistId)
+                                }
+
+                                // Drawer toggle
+                                Button {
+                                    text: win.effectiveDrawerOpen ? qsTr("Hide panel") : qsTr("Panel")
+                                    flat: true
+                                    Material.roundedScale: theme.radius
+                                    onClicked: win.toggleDrawer()
                                 }
                             }
 
-                            Button {
-                                visible: backend.searchQuery.trim() !== ""
-                                text: qsTr("Search")
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.runRemoteSearch()
+                            // Second full-width search row when middle pane is narrow (< 520px)
+                            Item {
+                                id: stackedSearchHost
+                                visible: middlePane.stackedToolbar
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
                             }
+                        }
 
-                            Button {
-                                visible: backend.activeService !== "all" && backend.activePlaylistId === ""
-                                text: backend.activeService === "local" ? qsTr("Add folder") : qsTr("Connect")
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                onClicked: serviceDialog.openFor(backend.activeService, win.serviceLabel(backend.activeService))
-                            }
+                        // Single flat Omarchy search box reparented smoothly between inline and stacked hosts
+                        Rectangle {
+                            parent: middlePane.stackedToolbar ? stackedSearchHost : inlineSearchHost
+                            anchors.fill: parent
+                            radius: Math.min(4, theme.radius)
+                            color: theme.colors.darker_background || theme.background
+                            border.color: searchField.activeFocus ? theme.accent : theme.colors.selection
+                            border.width: 1
+                            clip: true
 
-                            Button {
-                                visible: backend.activeService !== "all" && backend.activePlaylistId === ""
-                                         && backend.activeService !== "soundcloud"
-                                text: qsTr("Refresh")
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.syncService(backend.activeService)
-                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 6
+                                spacing: 6
 
-                            Button {
-                                visible: backend.activePlaylistId !== ""
-                                text: qsTr("Delete")
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.deletePlaylist(backend.activePlaylistId)
-                            }
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
 
-                            // Drawer toggle
-                            Button {
-                                text: win.drawerOpen ? qsTr("Hide panel") : qsTr("Panel")
-                                flat: true
-                                Material.roundedScale: theme.radius
-                                onClicked: win.drawerOpen = !win.drawerOpen
+                                    TextInput {
+                                        id: searchField
+                                        objectName: "searchField"
+                                        anchors.fill: parent
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        color: theme.foreground
+                                        selectionColor: theme.colors.selection
+                                        selectedTextColor: theme.foreground
+                                        font.pixelSize: 13
+                                        clip: true
+                                        text: backend.searchQuery
+                                        onTextEdited: backend.setSearchQuery(text)
+                                        onAccepted: backend.runRemoteSearch()
+                                        Keys.onEscapePressed: focus = false
+                                    }
+
+                                    Label {
+                                        anchors.fill: parent
+                                        verticalAlignment: Text.AlignVCenter
+                                        visible: searchField.text.length === 0
+                                        text: qsTr("Filter or press Enter to search service")
+                                        font.pixelSize: 13
+                                        color: theme.colors.muted || theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: searchField.text.length > 0
+                                    implicitWidth: 20
+                                    implicitHeight: 20
+                                    radius: Math.min(4, theme.radius)
+                                    color: clearSearchHover.hovered ? theme.colors.selection : "transparent"
+
+                                    HoverHandler { id: clearSearchHover }
+
+                                    IconGlyph {
+                                        anchors.centerIn: parent
+                                        name: "close"
+                                        size: 11
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            searchField.text = ""
+                                            backend.setSearchQuery("")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -807,9 +908,9 @@ ApplicationWindow {
                                     anchors.rightMargin: 10
                                     spacing: 10
 
-                                    // Track number or crisp 3-bar active indicator (never a play arrow that looks clickable)
+                                    // Track number or crisp 3-bar active indicator
                                     Item {
-                                        Layout.preferredWidth: 26
+                                        Layout.preferredWidth: 24
                                         Layout.preferredHeight: 20
 
                                         IconGlyph {
@@ -831,8 +932,18 @@ ApplicationWindow {
                                         }
                                     }
 
+                                    // Compact service color dot when track list is too narrow for full pill badge
+                                    Rectangle {
+                                        visible: win.showServiceColumn() && trackList.width < 420
+                                        Layout.preferredWidth: 6
+                                        Layout.preferredHeight: 6
+                                        radius: 3
+                                        color: win.serviceColor(modelData.service)
+                                    }
+
                                     ColumnLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 110
                                         spacing: 1
 
                                         Label {
@@ -852,25 +963,29 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // Service pill badge ONLY shown in All Music / mixed playlists (fixed column width so rows align)
+                                    // Service pill badge ONLY shown in All Music / mixed playlists when list is wide enough
                                     Item {
-                                        visible: win.showServiceColumn()
-                                        Layout.preferredWidth: 96
+                                        visible: win.showServiceColumn() && trackList.width >= 420
+                                        Layout.preferredWidth: trackList.width < 560 ? 74 : 96
                                         Layout.preferredHeight: 20
 
                                         Rectangle {
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.right: parent.right
-                                            width: svcText.implicitWidth + 12
+                                            width: Math.min(parent.width, svcText.implicitWidth + 12)
                                             height: 20
                                             radius: Math.min(4, theme.radius)
                                             color: "transparent"
                                             border.color: win.serviceColor(modelData.service)
                                             border.width: 1
+                                            clip: true
 
                                             Label {
                                                 id: svcText
                                                 anchors.centerIn: parent
+                                                width: Math.min(implicitWidth, parent.width - 6)
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
                                                 text: win.serviceLabel(modelData.service)
                                                 font.pixelSize: 10
                                                 color: win.serviceColor(modelData.service)
@@ -878,76 +993,85 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // Real audio codecs only (FLAC, MP3, AAC, OPUS); keep fixed column width in mixed views
+                                    // Real audio codecs only (FLAC, MP3, AAC, OPUS); hidden on narrow tiles so titles breathe
                                     Label {
                                         visible: backend.activeService !== "ytm" && backend.activeService !== "soundcloud"
+                                                 && trackList.width >= 500
                                         opacity: win.isRealCodec(modelData.format) ? 1.0 : 0.0
-                                        Layout.preferredWidth: 40
+                                        Layout.preferredWidth: 38
                                         horizontalAlignment: Text.AlignRight
                                         font.pixelSize: 10
                                         color: theme.colors.muted || theme.foreground
                                         text: modelData.format || ""
                                     }
 
-                                    Label {
-                                        Layout.preferredWidth: 44
-                                        horizontalAlignment: Text.AlignRight
-                                        font.pixelSize: 12
-                                        color: theme.colors.dark_foreground || theme.foreground
-                                        text: backend.formatDuration(Number(modelData.duration_ms || 0))
-                                    }
+                                    // Right slot: duration normally, swapped cleanly on hover to +Q / +P (saves 72px/row!)
+                                    Item {
+                                        Layout.preferredWidth: rowHover.hovered ? 72 : 44
+                                        Layout.preferredHeight: 26
 
-                                    // Fixed-width lightweight action slot (no heavy Material Button per row; zero layout shift!)
-                                    RowLayout {
-                                        Layout.preferredWidth: 72
-                                        spacing: 4
-                                        opacity: (rowHover.hovered || isCurrent) ? 1.0 : 0.0
-
-                                        Rectangle {
-                                            implicitWidth: 34
-                                            implicitHeight: 26
-                                            radius: Math.min(4, theme.radius)
-                                            color: qHover.hovered ? theme.colors.selection : "transparent"
-
-                                            HoverHandler { id: qHover }
-
-                                            Label {
-                                                anchors.centerIn: parent
-                                                text: "+Q"
-                                                font.pixelSize: 11
-                                                color: theme.foreground
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                enabled: rowHover.hovered || isCurrent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: backend.enqueueTrack(modelData)
-                                            }
+                                        Label {
+                                            anchors.fill: parent
+                                            visible: !rowHover.hovered
+                                            horizontalAlignment: Text.AlignRight
+                                            verticalAlignment: Text.AlignVCenter
+                                            font.pixelSize: 12
+                                            color: theme.colors.dark_foreground || theme.foreground
+                                            text: backend.formatDuration(Number(modelData.duration_ms || 0))
                                         }
 
-                                        Rectangle {
-                                            implicitWidth: 34
-                                            implicitHeight: 26
-                                            radius: Math.min(4, theme.radius)
-                                            color: pHover.hovered ? theme.colors.selection : "transparent"
+                                        Row {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.right: parent.right
+                                            spacing: 4
+                                            visible: rowHover.hovered
 
-                                            HoverHandler { id: pHover }
+                                            Rectangle {
+                                                implicitWidth: 34
+                                                implicitHeight: 26
+                                                radius: Math.min(4, theme.radius)
+                                                color: qHover.hovered ? theme.colors.selection : "transparent"
 
-                                            Label {
-                                                anchors.centerIn: parent
-                                                text: "+P"
-                                                font.pixelSize: 11
-                                                color: theme.foreground
+                                                HoverHandler { id: qHover }
+
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    text: "+Q"
+                                                    font.pixelSize: 11
+                                                    color: theme.foreground
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    enabled: rowHover.hovered
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: backend.enqueueTrack(modelData)
+                                                }
                                             }
 
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                enabled: rowHover.hovered || isCurrent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: {
-                                                    win.pendingTrackForPlaylist = modelData
-                                                    addToPlaylistPopup.open()
+                                            Rectangle {
+                                                implicitWidth: 34
+                                                implicitHeight: 26
+                                                radius: Math.min(4, theme.radius)
+                                                color: pHover.hovered ? theme.colors.selection : "transparent"
+
+                                                HoverHandler { id: pHover }
+
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    text: "+P"
+                                                    font.pixelSize: 11
+                                                    color: theme.foreground
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    enabled: rowHover.hovered
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        win.pendingTrackForPlaylist = modelData
+                                                        addToPlaylistPopup.open()
+                                                    }
                                                 }
                                             }
                                         }
@@ -956,7 +1080,7 @@ ApplicationWindow {
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    anchors.rightMargin: 82
+                                    anchors.rightMargin: rowHover.hovered ? 82 : 0
                                     cursorShape: Qt.PointingHandCursor
                                     onDoubleClicked: backend.playTrackIndex(index)
                                     onClicked: trackList.currentIndex = index
@@ -1042,7 +1166,7 @@ ApplicationWindow {
 
                 // Vertical hairline divider before contextual panel
                 Rectangle {
-                    visible: win.drawerOpen
+                    visible: win.effectiveDrawerOpen
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: theme.colors.selection
@@ -1052,8 +1176,8 @@ ApplicationWindow {
                 // Right Contextual Drawer: Now Playing, Lyrics, EQ, Queue
                 // ------------------------------------------------------------
                 Rectangle {
-                    visible: win.drawerOpen
-                    Layout.preferredWidth: 310
+                    visible: win.effectiveDrawerOpen
+                    Layout.preferredWidth: Math.min(304, Math.max(220, Math.round(win.width * 0.28)))
                     Layout.fillHeight: true
                     color: theme.colors.darker_background || theme.background
 
@@ -1074,24 +1198,31 @@ ApplicationWindow {
                                     { label: qsTr("EQ"), tab: 2 },
                                     { label: qsTr("Queue"), tab: 3 }
                                 ]
-                                delegate: Button {
+                                delegate: Rectangle {
                                     id: tabBtn
                                     required property var modelData
                                     readonly property bool active: win.drawerTab === modelData.tab
                                     Layout.fillWidth: true
                                     implicitHeight: 30
-                                    text: modelData.label
-                                    highlighted: active
-                                    flat: !active
-                                    Material.roundedScale: theme.radius
-                                    font.pixelSize: 12
-                                    onClicked: win.drawerTab = modelData.tab
-                                    contentItem: Label {
-                                        text: tabBtn.text
-                                        font: tabBtn.font
+                                    radius: Math.min(4, theme.radius)
+                                    color: active ? theme.accent
+                                         : tabHover.hovered ? theme.colors.selection
+                                         : "transparent"
+
+                                    HoverHandler { id: tabHover }
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: 12
+                                        font.bold: tabBtn.active
                                         color: tabBtn.active ? theme.accentForeground : theme.foreground
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: win.drawerTab = modelData.tab
                                     }
                                 }
                             }
@@ -1110,15 +1241,16 @@ ApplicationWindow {
 
                             // Tab 0: Now Playing + Rust FFT Visualizer
                             Item {
+                                id: nowPlayingTab
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 14
-                                    spacing: 12
+                                    anchors.margins: win.shortWindow ? 10 : 14
+                                    spacing: win.shortWindow ? 8 : 12
 
-                                    // Cover art frame
+                                    // Cover art frame (scales cleanly on shorter Hyprland tiles so visualizer never clips)
                                     Rectangle {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 220
+                                        Layout.preferredHeight: Math.max(84, Math.min(210, Math.round(nowPlayingTab.height * 0.34)))
                                         radius: Math.min(4, theme.radius)
                                         color: theme.colors.lighter_background || theme.background
                                         border.color: theme.colors.selection
@@ -1194,10 +1326,10 @@ ApplicationWindow {
                                     VisualizerCanvas {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        Layout.minimumHeight: 112
+                                        Layout.minimumHeight: 88
                                         styleIndex: win.visualizerStyle
-                                        paused: win.ambientActive || !win.drawerOpen || win.drawerTab !== 0
-                                        onStyleClicked: win.visualizerStyle = (win.visualizerStyle + 1) % 8
+                                        paused: win.ambientActive || !win.effectiveDrawerOpen || win.drawerTab !== 0
+                                        onStyleClicked: backend.cycleVisualizer(1)
                                     }
                                 }
                             }
@@ -1404,11 +1536,12 @@ ApplicationWindow {
 
                         // Now playing mini block
                         RowLayout {
-                            Layout.preferredWidth: win.miniMode ? 160 : 250
+                            Layout.preferredWidth: win.miniMode ? 160 : Math.min(250, Math.max(100, Math.round(win.width * 0.24)))
                             Layout.fillWidth: win.miniMode
                             spacing: 10
 
                             Rectangle {
+                                visible: win.width >= 560 || win.miniMode
                                 implicitWidth: 42
                                 implicitHeight: 42
                                 radius: Math.min(4, theme.radius)
@@ -1465,7 +1598,7 @@ ApplicationWindow {
                             LayoutMirroring.childrenInherit: true
 
                             Button {
-                                visible: !win.miniMode
+                                visible: !win.miniMode && win.width >= 540
                                 flat: true
                                 implicitWidth: 34
                                 implicitHeight: 34
@@ -1542,7 +1675,7 @@ ApplicationWindow {
                             }
 
                             Button {
-                                visible: !win.miniMode
+                                visible: !win.miniMode && win.width >= 540
                                 flat: true
                                 implicitWidth: 34
                                 implicitHeight: 34
@@ -1584,8 +1717,8 @@ ApplicationWindow {
                             }
 
                             Slider {
-                                visible: !win.miniMode
-                                Layout.preferredWidth: 100
+                                visible: !win.miniMode && win.width >= 500
+                                Layout.preferredWidth: win.width < 700 ? 64 : 100
                                 from: 0
                                 to: 1
                                 value: backend.muted ? 0 : backend.volume
@@ -1661,7 +1794,7 @@ ApplicationWindow {
         AmbientVisualizer {
             active: win.ambientActive
             styleIndex: win.visualizerStyle
-            onCycleStyleRequested: win.visualizerStyle = (win.visualizerStyle + 1) % 8
+            onCycleStyleRequested: function(delta) { backend.cycleVisualizer(delta) }
             onDismissRequested: {
                 win.ambientManualPinned = false
                 win.ambientAutoActive = false

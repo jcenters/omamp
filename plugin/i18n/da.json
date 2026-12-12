@@ -7,5 +7,7 @@
   "play": "Afspil",
   "pause": "Pause",
   "previous": "Forrige",
-  "next": "Næste"
+  "next": "Næste",
+  "visualizer": "Visualisering",
+  "auto": "Auto"
 }

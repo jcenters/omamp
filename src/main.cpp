@@ -35,6 +35,7 @@ int runCli(int argc, char *argv[]) {
                     "  omamp next|prev|stop    Skip or stop playback\n"
                     "  omamp volume <0-100>    Set volume percentage\n"
                     "  omamp mute              Toggle mute\n"
+                    "  omamp visualizer [mode] Cycle or set visualizer (next|prev|auto|1-8|name)\n"
                     "  omamp raise             Focus the Omamp window\n"
                     "  omamp --version         Print version\n");
         return 0;
@@ -53,6 +54,9 @@ int runCli(int argc, char *argv[]) {
         const double pct = QString::fromLocal8Bit(argv[2]).toDouble();
         req.insert(QStringLiteral("op"), QStringLiteral("volume"));
         req.insert(QStringLiteral("value"), std::clamp(pct / 100.0, 0.0, 1.0));
+    } else if (cmd == QStringLiteral("visualizer") || cmd == QStringLiteral("vis")) {
+        req.insert(QStringLiteral("op"), QStringLiteral("visualizer"));
+        req.insert(QStringLiteral("action"), argc >= 3 ? QString::fromLocal8Bit(argv[2]) : QStringLiteral("next"));
     } else {
         return -1;
     }

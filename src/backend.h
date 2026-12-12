@@ -65,6 +65,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString plexAuthToken READ plexAuthToken NOTIFY plexPinChanged)
     Q_PROPERTY(QString plexAuthUrl READ plexAuthUrl NOTIFY plexPinChanged)
 
+    Q_PROPERTY(int visualizerStyle READ visualizerStyle NOTIFY visualizerChanged)
+    Q_PROPERTY(bool visualizerAutoCycle READ visualizerAutoCycle NOTIFY visualizerChanged)
+
 public:
     explicit Backend(const QString &dbPath = {}, bool enableAudio = true, bool enableIpc = true,
                      QObject *parent = nullptr);
@@ -117,6 +120,9 @@ public:
     QString plexPinCode() const { return m_plexPinCode; }
     QString plexAuthToken() const { return m_plexAuthToken; }
     QString plexAuthUrl() const { return m_plexAuthUrl; }
+
+    int visualizerStyle() const { return m_visualizerStyle; }
+    bool visualizerAutoCycle() const { return m_visualizerAutoCycle; }
 
     // Playback actions
     Q_INVOKABLE void togglePlay();
@@ -173,6 +179,11 @@ public:
     Q_INVOKABLE void fetchLyricsForCurrent();
     Q_INVOKABLE void clearError();
 
+    // Visualizer control (synced across UI, CLI, IPC, and Omarchy bar plugin)
+    Q_INVOKABLE void setVisualizerStyle(int style);
+    Q_INVOKABLE void cycleVisualizer(int delta = 1);
+    Q_INVOKABLE void toggleVisualizerAutoCycle();
+
     // Helper for QML time display
     Q_INVOKABLE QString formatDuration(qint64 ms) const;
 
@@ -194,6 +205,7 @@ signals:
     void eqChanged();
     void lyricsChanged();
     void plexPinChanged();
+    void visualizerChanged();
     void raiseWindowRequested();
 
 private:
@@ -270,4 +282,7 @@ private:
     QString m_plexPinCode;
     QString m_plexAuthToken;
     QString m_plexAuthUrl;
+
+    int m_visualizerStyle = 0;
+    bool m_visualizerAutoCycle = false;
 };

@@ -13,7 +13,7 @@ Item {
     property int styleIndex: 0
 
     signal dismissRequested()
-    signal cycleStyleRequested()
+    signal cycleStyleRequested(int delta)
 
     visible: opacity > 0.01
     opacity: active ? 1.0 : 0.0
@@ -52,18 +52,37 @@ Item {
         lightTheme: theme.light
     }
 
+    WheelHandler {
+        enabled: root.active
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property real wheelAccum: 0
+        onWheel: function(event) {
+            const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 2
+            wheelAccum += dy
+            if (Math.abs(wheelAccum) >= 90) {
+                root.cycleStyleRequested(wheelAccum > 0 ? -1 : 1)
+                wheelAccum = 0
+            }
+            event.accepted = true
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
         enabled: root.active
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         onClicked: function(mouse) {
             if (mouse.button === Qt.RightButton) {
-                root.cycleStyleRequested()
+                root.cycleStyleRequested(1)
+                return
+            }
+            if (mouse.button === Qt.MiddleButton) {
+                root.cycleStyleRequested(-1)
                 return
             }
             // Clicking the bottom-right LED mode readout cycles visualizer modes without dismissing.
             if (mouse.x >= width - 220 && mouse.y >= height - 74) {
-                root.cycleStyleRequested()
+                root.cycleStyleRequested(1)
                 return
             }
             root.dismissRequested()

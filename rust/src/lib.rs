@@ -44,6 +44,8 @@ struct EngineState {
     status_message: String,
     active_source_url: Option<String>,
     raise_requested: bool,
+    visualizer_style: i32,
+    visualizer_auto: bool,
 }
 
 pub struct OmampCore {
@@ -85,6 +87,8 @@ impl OmampCore {
             status_message: String::new(),
             active_source_url: None,
             raise_requested: false,
+            visualizer_style: 0,
+            visualizer_auto: false,
         }));
 
         let ipc_notify: Arc<Mutex<Option<CallbackSlot>>> = Arc::new(Mutex::new(None));
@@ -285,11 +289,60 @@ fn dispatch_op(
             let mut st = state.lock().unwrap();
             let raised = st.raise_requested;
             st.raise_requested = false;
-            Ok(json!({ "raise": raised }))
+            Ok(json!({
+                "raise": raised,
+                "visualizer_style": st.visualizer_style,
+                "visualizer_auto": st.visualizer_auto,
+            }))
         }
         "raise" => {
             state.lock().unwrap().raise_requested = true;
             Ok(json!({ "raised": true }))
+        }
+        "visualizer" => {
+            const MODE_COUNT: i32 = 8;
+            const MODE_NAMES: [&str; 8] = [
+                "spectrum", "reactor", "terrain", "plasma",
+                "galaxy", "waveform", "sparks", "cascade",
+            ];
+            let mut st = state.lock().unwrap();
+            let action = req["action"].as_str().unwrap_or("next").to_lowercase();
+            match action.as_str() {
+                "next" => st.visualizer_style = (st.visualizer_style + 1).rem_euclid(MODE_COUNT),
+                "prev" | "previous" => st.visualizer_style = (st.visualizer_style - 1).rem_euclid(MODE_COUNT),
+                "auto" => {
+                    st.visualizer_auto = req["enabled"].as_bool().unwrap_or(!st.visualizer_auto);
+                }
+                "set" => {
+                    if let Some(idx) = req["style"].as_i64() {
+                        st.visualizer_style = (idx as i32).rem_euclid(MODE_COUNT);
+                    } else if let Some(name) = req["name"].as_str() {
+                        let lower = name.trim().to_lowercase();
+                        if let Some(pos) = MODE_NAMES.iter().position(|&n| n == lower) {
+                            st.visualizer_style = pos as i32;
+                        } else if let Ok(num) = lower.parse::<i32>() {
+                            // Support 1-based user numbers ("1".."8") or 0 ("0")
+                            let zero_based = if (1..=MODE_COUNT).contains(&num) { num - 1 } else { num };
+                            st.visualizer_style = zero_based.rem_euclid(MODE_COUNT);
+                        }
+                    }
+                }
+                "status" => {}
+                other => {
+                    if let Some(pos) = MODE_NAMES.iter().position(|&n| n == other) {
+                        st.visualizer_style = pos as i32;
+                    } else if let Ok(num) = other.parse::<i32>() {
+                        let zero_based = if (1..=MODE_COUNT).contains(&num) { num - 1 } else { num };
+                        st.visualizer_style = zero_based.rem_euclid(MODE_COUNT);
+                    }
+                }
+            }
+            let idx = st.visualizer_style.rem_euclid(MODE_COUNT) as usize;
+            Ok(json!({
+                "style": idx,
+                "name": MODE_NAMES[idx],
+                "auto": st.visualizer_auto,
+            }))
         }
         "play" => {
             let has_current = state.lock().unwrap().queue_index.is_some();

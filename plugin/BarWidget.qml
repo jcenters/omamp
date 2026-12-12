@@ -95,6 +95,11 @@ BarWidget {
     root.popupOpen = false
   }
 
+  function runVisualizerAction(arg) {
+    if (!root.bar) return
+    root.bar.run("omamp visualizer " + arg)
+  }
+
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
@@ -306,6 +311,91 @@ BarWidget {
           horizontalPadding: Style.spacing.controlPaddingX
           verticalPadding: Style.spacing.controlPaddingY
           onClicked: root.runPlayerAction("next")
+        }
+      }
+
+      PanelSeparator {
+        visible: root.running
+        foreground: root.popupFg
+      }
+
+      Column {
+        visible: root.running
+        width: parent.width
+        spacing: Style.space(6)
+
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("visualizer")
+            color: Qt.darker(root.popupFg, 1.3)
+            font.family: root.barFont
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - visControlsRow.implicitWidth - Style.space(6)
+            elide: Text.ElideRight
+          }
+
+          Row {
+            id: visControlsRow
+            spacing: Style.space(4)
+
+            Button {
+              iconText: "󰅁"
+              foreground: root.popupFg
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(3)
+              onClicked: root.runVisualizerAction("prev")
+            }
+
+            Button {
+              iconText: "󰅂"
+              foreground: root.popupFg
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(3)
+              onClicked: root.runVisualizerAction("next")
+            }
+
+            Button {
+              text: strings.t("auto")
+              foreground: root.popupFg
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              onClicked: root.runVisualizerAction("auto")
+            }
+          }
+        }
+
+        Grid {
+          width: parent.width
+          columns: 4
+          spacing: Style.space(4)
+
+          Repeater {
+            model: [
+              { id: "spectrum", label: "Spectrum" },
+              { id: "reactor",  label: "Reactor"  },
+              { id: "terrain",  label: "Terrain"  },
+              { id: "plasma",   label: "Plasma"   },
+              { id: "galaxy",   label: "Galaxy"   },
+              { id: "waveform", label: "Wave"     },
+              { id: "sparks",   label: "Sparks"   },
+              { id: "cascade",  label: "Cascade"  }
+            ]
+            delegate: Button {
+              required property var modelData
+              width: (parent.width - Style.space(12)) / 4
+              text: modelData.label
+              foreground: root.popupFg
+              horizontalPadding: Style.space(3)
+              verticalPadding: Style.space(4)
+              onClicked: root.runVisualizerAction(modelData.id)
+            }
+          }
         }
       }
 

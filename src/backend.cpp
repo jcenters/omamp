@@ -145,9 +145,17 @@ void Backend::setBusy(int delta) {
 
 void Backend::refreshFromCore() {
     const QJsonObject raiseRes = runSync({{QStringLiteral("op"), QStringLiteral("consume_raise")}});
-    if (raiseRes.value(QStringLiteral("ok")).toBool()
-        && raiseRes.value(QStringLiteral("data")).toObject().value(QStringLiteral("raise")).toBool()) {
-        emit raiseWindowRequested();
+    if (raiseRes.value(QStringLiteral("ok")).toBool()) {
+        const QJsonObject d = raiseRes.value(QStringLiteral("data")).toObject();
+        if (d.value(QStringLiteral("raise")).toBool())
+            emit raiseWindowRequested();
+        const int vs = d.value(QStringLiteral("visualizer_style")).toInt(m_visualizerStyle);
+        const bool va = d.value(QStringLiteral("visualizer_auto")).toBool(m_visualizerAutoCycle);
+        if (vs != m_visualizerStyle || va != m_visualizerAutoCycle) {
+            m_visualizerStyle = vs;
+            m_visualizerAutoCycle = va;
+            emit visualizerChanged();
+        }
     }
 
     const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("snapshot")}});
@@ -669,6 +677,41 @@ void Backend::clearError() {
     if (!m_lastError.isEmpty()) {
         m_lastError.clear();
         emit errorChanged();
+    }
+}
+
+void Backend::setVisualizerStyle(int style) {
+    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("visualizer")},
+                                     {QStringLiteral("action"), QStringLiteral("set")},
+                                     {QStringLiteral("style"), style}});
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        const QJsonObject d = res.value(QStringLiteral("data")).toObject();
+        m_visualizerStyle = d.value(QStringLiteral("style")).toInt(style);
+        m_visualizerAutoCycle = d.value(QStringLiteral("auto")).toBool(m_visualizerAutoCycle);
+        emit visualizerChanged();
+    }
+}
+
+void Backend::cycleVisualizer(int delta) {
+    const QString action = delta < 0 ? QStringLiteral("prev") : QStringLiteral("next");
+    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("visualizer")},
+                                     {QStringLiteral("action"), action}});
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        const QJsonObject d = res.value(QStringLiteral("data")).toObject();
+        m_visualizerStyle = d.value(QStringLiteral("style")).toInt(m_visualizerStyle);
+        m_visualizerAutoCycle = d.value(QStringLiteral("auto")).toBool(m_visualizerAutoCycle);
+        emit visualizerChanged();
+    }
+}
+
+void Backend::toggleVisualizerAutoCycle() {
+    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("visualizer")},
+                                     {QStringLiteral("action"), QStringLiteral("auto")}});
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        const QJsonObject d = res.value(QStringLiteral("data")).toObject();
+        m_visualizerStyle = d.value(QStringLiteral("style")).toInt(m_visualizerStyle);
+        m_visualizerAutoCycle = d.value(QStringLiteral("auto")).toBool(!m_visualizerAutoCycle);
+        emit visualizerChanged();
     }
 }
 
