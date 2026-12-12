@@ -57,6 +57,10 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
             applySnapshot(res.value(QStringLiteral("data")).toObject());
     });
 
+    // Only runs while waiting for the user to approve a Plex.tv PIN in their browser.
+    m_plexPollTimer.setInterval(2000);
+    connect(&m_plexPollTimer, &QTimer::timeout, this, &Backend::pollPlexPin);
+
     connect(&m_picker, &PortalFilePicker::folderChosen, this, &Backend::addLocalFolder);
     connect(&m_picker, &PortalFilePicker::failed, this, [this](const QString &err) {
         m_statusMessage = err;
@@ -71,6 +75,7 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
 
 Backend::~Backend() {
     m_playbackTimer.stop();
+    m_plexPollTimer.stop();
     if (m_core && m_core->raw)
         omamp_set_ipc_callback(m_core->raw, nullptr, nullptr);
 }
@@ -86,21 +91,22 @@ QJsonObject Backend::runSync(const QJsonObject &cmd) {
     return callRust(m_core ? m_core->raw : nullptr, cmd);
 }
 
-void Backend::runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone) {
+void Backend::runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone,
+                       bool surfaceErrors) {
     if (!m_core || !m_core->raw)
         return;
     setBusy(1);
     std::shared_ptr<CoreHolder> coreRef = m_core;
     QPointer<Backend> guard(this);
-    std::thread([coreRef, cmd, guard, onDone = std::move(onDone)]() mutable {
+    std::thread([coreRef, cmd, guard, surfaceErrors, onDone = std::move(onDone)]() mutable {
         const QJsonObject reply = callRust(coreRef->raw, cmd);
         QMetaObject::invokeMethod(
             guard.data(),
-            [guard, reply, onDone = std::move(onDone)]() mutable {
+            [guard, reply, surfaceErrors, onDone = std::move(onDone)]() mutable {
                 if (!guard)
                     return;
                 guard->setBusy(-1);
-                if (!reply.value(QStringLiteral("ok")).toBool()) {
+                if (surfaceErrors && !reply.value(QStringLiteral("ok")).toBool()) {
                     const QString err = reply.value(QStringLiteral("error")).toString();
                     if (!err.isEmpty()) {
                         guard->m_statusMessage = err;
@@ -585,6 +591,7 @@ void Backend::clearError() {
 
 void Backend::connectService(const QString &service, const QVariantMap &params) {
     clearError();
+    m_plexPollTimer.stop();
     QJsonObject cmd = QJsonObject::fromVariantMap(params);
     cmd.insert(QStringLiteral("op"), QStringLiteral("connect_service"));
     cmd.insert(QStringLiteral("service"), service);
@@ -593,6 +600,7 @@ void Backend::connectService(const QString &service, const QVariantMap &params) 
             m_activeService = service;
             m_activePlaylistId.clear();
             reloadServices();
+            reloadPlaylists();
             reloadLibrary();
             refreshFromCore();
             emit serviceConnected(service);
@@ -623,6 +631,9 @@ void Backend::syncService(const QString &service) {
 }
 
 void Backend::startPlexPin() {
+    m_plexAuthToken.clear();
+    m_plexPinCode.clear();
+    emit plexPinChanged();
     runAsync({{QStringLiteral("op"), QStringLiteral("plex_start_pin")}}, [this](const QJsonObject &res) {
         if (!res.value(QStringLiteral("ok")).toBool())
             return;
@@ -634,12 +645,16 @@ void Backend::startPlexPin() {
         emit plexPinChanged();
         if (!m_plexAuthUrl.isEmpty())
             QDesktopServices::openUrl(QUrl(m_plexAuthUrl));
+        if (m_plexPinId > 0)
+            m_plexPollTimer.start();
     });
 }
 
 void Backend::pollPlexPin() {
-    if (m_plexPinId <= 0 || m_plexClientId.isEmpty())
+    if (m_plexPinId <= 0 || m_plexClientId.isEmpty()) {
+        m_plexPollTimer.stop();
         return;
+    }
     runAsync({{QStringLiteral("op"), QStringLiteral("plex_poll_pin")},
               {QStringLiteral("pin_id"), static_cast<double>(m_plexPinId)},
               {QStringLiteral("client_id"), m_plexClientId}},
@@ -648,10 +663,12 @@ void Backend::pollPlexPin() {
                      return;
                  const QString token = res.value(QStringLiteral("data")).toObject().value(QStringLiteral("token")).toString();
                  if (!token.isEmpty()) {
-                     m_plexPinCode = token;
+                     m_plexPollTimer.stop();
+                     m_plexAuthToken = token;
                      emit plexPinChanged();
                  }
-             });
+             },
+             false);
 }
 
 void Backend::fetchLyricsForCurrent() {
@@ -666,13 +683,20 @@ void Backend::fetchLyricsForCurrent() {
     }
     const QString wantedId = m_trackId;
     m_lyricsTrackId = wantedId;
+    // Lyrics lookup is best-effort background metadata; never surface network timeouts as playback errors.
     runAsync({{QStringLiteral("op"), QStringLiteral("fetch_lyrics")},
               {QStringLiteral("track"), QJsonObject::fromVariantMap(m_currentTrackMap)}},
              [this, wantedId](const QJsonObject &res) {
                  if (wantedId != m_trackId)
                      return;
-                 if (!res.value(QStringLiteral("ok")).toBool())
+                 if (!res.value(QStringLiteral("ok")).toBool()) {
+                     m_lyricsLines.clear();
+                     m_lyricsSynced = false;
+                     m_lyricsSource.clear();
+                     m_activeLyricsIndex = -1;
+                     emit lyricsChanged();
                      return;
+                 }
                  const QJsonObject data = res.value(QStringLiteral("data")).toObject();
                  m_lyricsSynced = data.value(QStringLiteral("synced")).toBool();
                  m_lyricsSource = data.value(QStringLiteral("source")).toString();
@@ -680,7 +704,8 @@ void Backend::fetchLyricsForCurrent() {
                  m_activeLyricsIndex = -1;
                  updateActiveLyricsLine();
                  emit lyricsChanged();
-             });
+             },
+             false);
 }
 
 void Backend::updateActiveLyricsLine() {

@@ -62,6 +62,7 @@ class Backend : public QObject {
     Q_PROPERTY(int activeLyricsIndex READ activeLyricsIndex NOTIFY telemetryChanged)
 
     Q_PROPERTY(QString plexPinCode READ plexPinCode NOTIFY plexPinChanged)
+    Q_PROPERTY(QString plexAuthToken READ plexAuthToken NOTIFY plexPinChanged)
     Q_PROPERTY(QString plexAuthUrl READ plexAuthUrl NOTIFY plexPinChanged)
 
 public:
@@ -114,6 +115,7 @@ public:
     int activeLyricsIndex() const { return m_activeLyricsIndex; }
 
     QString plexPinCode() const { return m_plexPinCode; }
+    QString plexAuthToken() const { return m_plexAuthToken; }
     QString plexAuthUrl() const { return m_plexAuthUrl; }
 
     // Playback actions
@@ -198,7 +200,8 @@ private:
     };
 
     QJsonObject runSync(const QJsonObject &cmd);
-    void runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone);
+    void runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone,
+                  bool surfaceErrors = true);
     void applySnapshot(const QJsonObject &snap);
     void reloadLibrary();
     void reloadPlaylists();
@@ -212,6 +215,7 @@ private:
     std::shared_ptr<CoreHolder> m_core;
     PortalFilePicker m_picker;
     QTimer m_playbackTimer;
+    QTimer m_plexPollTimer;
 
     bool m_playing = false;
     QString m_trackId;
@@ -261,5 +265,6 @@ private:
     qint64 m_plexPinId = 0;
     QString m_plexClientId;
     QString m_plexPinCode;
+    QString m_plexAuthToken;
     QString m_plexAuthUrl;
 };

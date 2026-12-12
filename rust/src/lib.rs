@@ -522,7 +522,7 @@ fn dispatch_op(
                     req["token"].as_str().unwrap_or(""),
                 )?,
                 ServiceKind::YouTubeMusic => {
-                    services::ytm::connect(req["cookies_from_browser"].as_str().unwrap_or(""))?
+                    services::ytm::connect(req["cookie"].as_str().or_else(|| req["cookies_from_browser"].as_str()).unwrap_or(""))?
                 }
                 ServiceKind::SoundCloud => services::soundcloud::connect(
                     req["token"].as_str().unwrap_or(""),
@@ -534,30 +534,60 @@ fn dispatch_op(
             };
 
             state.lock().unwrap().db.save_service_config(&cfg)?;
-            // Immediately sync library for server-backed and discovery services.
+            // Immediately load library for server-backed and authenticated services.
             let synced = match service {
                 ServiceKind::Jellyfin => services::jellyfin::fetch_library(&cfg, 500)?,
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 500)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50).unwrap_or_default(),
-                ServiceKind::YouTubeMusic => services::ytm::fetch_initial(Some(&cfg), 20)?,
-                ServiceKind::SoundCloud => services::soundcloud::search(Some(&cfg), "electronic", 20).unwrap_or_default(),
-                ServiceKind::Local => Vec::new(),
+                ServiceKind::YouTubeMusic => {
+                    let liked = services::ytm::fetch_library(&cfg).unwrap_or_default();
+                    if let Ok(ytm_lists) = services::ytm::fetch_user_playlists(&cfg) {
+                        let mut st = state.lock().unwrap();
+                        let existing: Vec<String> = st
+                            .db
+                            .list_playlists()
+                            .into_iter()
+                            .map(|p| p.name)
+                            .collect();
+                        for (name, tracks) in ytm_lists {
+                            let pl_name = format!("YTM: {name}");
+                            if existing.contains(&pl_name) {
+                                continue;
+                            }
+                            if let Ok(pl) = st.db.create_playlist(&pl_name) {
+                                for t in &tracks {
+                                    let _ = st.db.add_track_to_playlist(&pl.id, t);
+                                }
+                            }
+                        }
+                    }
+                    liked
+                }
+                ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
-            if !synced.is_empty() {
-                state
-                    .lock()
-                    .unwrap()
-                    .db
-                    .replace_service_tracks(service, &synced)?;
-            }
+            state
+                .lock()
+                .unwrap()
+                .db
+                .replace_service_tracks(service, &synced)?;
             {
                 let mut st = state.lock().unwrap();
-                st.status_message = format!(
-                    "Connected {} ({} tracks)",
-                    service.display_name(),
-                    synced.len()
-                );
+                st.status_message = if synced.is_empty() && service == ServiceKind::Jellyfin {
+                    format!(
+                        "Connected {} ({}) — no audio library items found on this server",
+                        service.display_name(),
+                        cfg.username
+                    )
+                } else if synced.is_empty() && service == ServiceKind::YouTubeMusic {
+                    "YouTube Music ready — search any song above".to_string()
+                } else {
+                    format!(
+                        "Connected {} ({} tracks)",
+                        service.display_name(),
+                        synced.len()
+                    )
+                };
             }
             let statuses = services::service_statuses(&state.lock().unwrap().db);
             Ok(json!({ "synced": synced.len(), "services": statuses }))
@@ -597,15 +627,14 @@ fn dispatch_op(
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 1000)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 1000)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50)?,
-                ServiceKind::YouTubeMusic => services::ytm::fetch_initial(Some(&cfg), 20)?,
-                ServiceKind::SoundCloud => services::soundcloud::search(Some(&cfg), "electronic", 20)?,
-                ServiceKind::Local => Vec::new(),
+                ServiceKind::YouTubeMusic => services::ytm::fetch_library(&cfg)?,
+                ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
             let count = tracks.len();
             {
                 let mut st = state.lock().unwrap();
                 st.db.replace_service_tracks(service, &tracks)?;
-                st.status_message = format!("Synced {} ({count} tracks)", service.display_name());
+                st.status_message = format!("Refreshed {} ({count} tracks)", service.display_name());
             }
             Ok(json!({ "synced": count }))
         }

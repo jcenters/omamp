@@ -132,7 +132,7 @@ ApplicationWindow {
 
                             Label {
                                 visible: backend.busy
-                                text: qsTr("Syncing")
+                                text: qsTr("Loading")
                                 font.pixelSize: 11
                                 color: theme.accent
                             }
@@ -435,7 +435,8 @@ ApplicationWindow {
 
                             Button {
                                 visible: backend.activeService !== "all" && backend.activePlaylistId === ""
-                                text: qsTr("Sync")
+                                         && backend.activeService !== "ytm" && backend.activeService !== "soundcloud"
+                                text: qsTr("Refresh")
                                 flat: true
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.syncService(backend.activeService)
@@ -511,6 +512,20 @@ ApplicationWindow {
                             clip: true
                             model: backend.tracks
                             spacing: 2
+                            boundsBehavior: Flickable.DragOverBounds
+                            flickDeceleration: 1400
+                            maximumFlickVelocity: 5000
+                            pixelAligned: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            // Smooth kinetic wheel/touchpad inertia so scrolling through long lists glides naturally.
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y * 4.0 : event.angleDelta.y * 2.2
+                                    trackList.flick(0, dy * 6.0)
+                                }
+                            }
 
                             delegate: Rectangle {
                                 required property int index
@@ -657,31 +672,32 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 12
                                 color: theme.colors.dark_foreground || theme.foreground
+                                readonly property var activeSvcObj: win.activeServiceObject()
+                                readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
                                 text: backend.activePlaylistId !== ""
                                       ? qsTr("Add tracks from any service using +P to build a mixed playlist.")
+                                      : (backend.activeService === "ytm" || backend.activeService === "soundcloud")
+                                      ? qsTr("Type a song or artist in the search bar above and press Enter.")
+                                      : (activeSvcConnected && backend.activeService !== "local")
+                                      ? qsTr("Connected — no audio tracks were found on this server.")
                                       : qsTr("Connect Jellyfin, Plex, Navidrome, Spotify, YouTube Music, SoundCloud, or add a local music folder.")
                             }
 
                             Button {
                                 id: emptyActionBtn
                                 Layout.alignment: Qt.AlignHCenter
-                                visible: backend.activePlaylistId === ""
                                 readonly property var activeSvcObj: win.activeServiceObject()
                                 readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
+                                visible: backend.activePlaylistId === ""
+                                         && !(activeSvcConnected && backend.activeService !== "local")
                                 text: backend.activeService === "all" || backend.activeService === "local"
                                       ? qsTr("Add music folder")
-                                      : activeSvcConnected
-                                      ? qsTr("Sync %1").arg(win.serviceLabel(backend.activeService))
                                       : qsTr("Connect %1").arg(win.serviceLabel(backend.activeService))
                                 highlighted: true
                                 Material.roundedScale: theme.radius
                                 onClicked: {
-                                    if (activeSvcConnected && backend.activeService !== "local") {
-                                        backend.syncService(backend.activeService)
-                                    } else {
-                                        const target = backend.activeService === "all" ? "local" : backend.activeService
-                                        serviceDialog.openFor(target, win.serviceLabel(target))
-                                    }
+                                    const target = backend.activeService === "all" ? "local" : backend.activeService
+                                    serviceDialog.openFor(target, win.serviceLabel(target))
                                 }
                                 contentItem: Label {
                                     text: emptyActionBtn.text

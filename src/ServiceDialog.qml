@@ -55,6 +55,17 @@ Dialog {
                 root.dialogError = err
             }
         }
+        function onPlexPinChanged() {
+            if (root.opened && root.serviceKey === "plex" && backend.plexAuthToken !== "" && !root.connecting) {
+                tokenField.text = backend.plexAuthToken
+                root.connecting = true
+                root.dialogError = ""
+                backend.connectService("plex", {
+                    server_url: urlField.text.trim(),
+                    token: backend.plexAuthToken
+                })
+            }
+        }
     }
 
     onOpened: {
@@ -213,35 +224,37 @@ Dialog {
             Button {
                 text: qsTr("Sign in with Plex.tv PIN")
                 flat: true
+                enabled: !root.connecting
                 Material.roundedScale: theme.radius
                 onClicked: backend.startPlexPin()
             }
 
-            Button {
-                visible: backend.plexPinCode !== ""
-                text: qsTr("Check PIN")
-                flat: true
-                Material.roundedScale: theme.radius
-                onClicked: backend.pollPlexPin()
-            }
-
             Label {
-                visible: backend.plexPinCode !== ""
+                visible: backend.plexPinCode !== "" && backend.plexAuthToken === ""
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 font.pixelSize: 12
                 color: theme.accent
-                text: backend.plexPinCode
+                text: qsTr("PIN: %1 — approve in browser").arg(backend.plexPinCode)
+            }
+
+            Label {
+                visible: backend.plexAuthToken !== ""
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: theme.colors.green || theme.accent
+                text: qsTr("Plex.tv signed in — discovering server...")
             }
         }
 
-        // Extra field (Client ID for Spotify/SoundCloud, or browser cookie profile for YouTube Music)
+        // Extra field (Client ID for Spotify/SoundCloud, or Cookie header / cookies.txt for YouTube Music)
         TextField {
             id: extraField
             visible: root.serviceKey === "spotify" || root.serviceKey === "soundcloud" || root.serviceKey === "ytm"
             Layout.fillWidth: true
             placeholderText: root.serviceKey === "ytm"
-                ? qsTr("Browser for cookies (optional, e.g. chromium or firefox)")
+                ? qsTr("Optional: music.youtube.com Cookie header or cookies.txt path")
                 : qsTr("Client ID (optional)")
             onAccepted: saveBtn.clicked()
         }
@@ -255,7 +268,7 @@ Dialog {
             text: root.serviceKey === "spotify"
                 ? qsTr("Spotify library & search use the Web API; audio streams match natively through yt-dlp with no Electron or Widevine.")
                 : root.serviceKey === "ytm"
-                ? qsTr("YouTube Music searches and streams natively through yt-dlp. Leave cookies blank for public search.")
+                ? qsTr("Leave blank to search official YouTube Music songs. Paste a Cookie header from music.youtube.com DevTools (or cookies.txt path) to import your Liked Music and playlists.")
                 : qsTr("SoundCloud supports OAuth tokens, public client IDs, or public search via yt-dlp.")
         }
 
@@ -308,9 +321,9 @@ Dialog {
                             server_url: urlField.text.trim(),
                             username: userField.text.trim(),
                             password: passField.text,
-                            token: tokenField.text.trim() || (root.serviceKey === "plex" ? backend.plexPinCode : ""),
+                            token: tokenField.text.trim() || (root.serviceKey === "plex" ? backend.plexAuthToken : ""),
                             client_id: extraField.text.trim(),
-                            cookies_from_browser: extraField.text.trim()
+                            cookie: extraField.text.trim()
                         })
                     }
                 }

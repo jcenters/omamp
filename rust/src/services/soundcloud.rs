@@ -113,31 +113,10 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
 }
 
 pub fn resolve_stream(permalink_or_id: &str) -> Result<String, String> {
-    let out = Command::new("yt-dlp")
-        .args([
-            "-f",
-            "bestaudio/best",
-            "--get-url",
-            "--no-warnings",
-            "--no-playlist",
-            permalink_or_id,
-        ])
-        .output()
-        .map_err(|e| format!("SoundCloud stream resolve failed: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("SoundCloud stream resolve failed: {}", err.trim()));
+    if permalink_or_id.trim().is_empty() {
+        return Err("SoundCloud track URL is missing".into());
     }
-    let url = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if url.is_empty() {
-        return Err("SoundCloud returned no playable stream URL".into());
-    }
-    Ok(url)
+    Ok(format!("ytdlp://{}", permalink_or_id.trim()))
 }
 
 fn map_api_track(t: &Value) -> Option<Track> {

@@ -45,10 +45,15 @@ impl SharedAudio {
     }
 }
 
+struct ActiveChildren {
+    feeder: Option<Child>,
+    decoder: Option<Child>,
+}
+
 pub struct AudioEngine {
     shared: Arc<Mutex<SharedAudio>>,
     generation: Arc<AtomicU64>,
-    decoder_child: Arc<Mutex<Option<Child>>>,
+    children: Arc<Mutex<ActiveChildren>>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -56,7 +61,10 @@ impl AudioEngine {
     pub fn new(enable_hardware_output: bool) -> Self {
         let shared = Arc::new(Mutex::new(SharedAudio::new()));
         let generation = Arc::new(AtomicU64::new(0));
-        let decoder_child = Arc::new(Mutex::new(None));
+        let children = Arc::new(Mutex::new(ActiveChildren {
+            feeder: None,
+            decoder: None,
+        }));
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let hw_started = if enable_hardware_output {
@@ -64,7 +72,6 @@ impl AudioEngine {
             let shared_hw = shared.clone();
             let shutdown_hw = shutdown.clone();
             thread::spawn(move || {
-                // Keep cpal::Stream on its own thread since it is !Send across platforms.
                 let stream = Self::try_start_cpal(shared_hw);
                 let ok = stream.is_some();
                 let _ = tx.send(ok);
@@ -81,8 +88,6 @@ impl AudioEngine {
         };
 
         if !hw_started {
-            // Headless / CI software clock consumer so playback state, DSP, and spectrum
-            // still advance cleanly without an audio device.
             let shared_bg = shared.clone();
             let shutdown_bg = shutdown.clone();
             thread::spawn(move || {
@@ -126,7 +131,7 @@ impl AudioEngine {
         Self {
             shared,
             generation,
-            decoder_child,
+            children,
             shutdown,
         }
     }
@@ -181,6 +186,8 @@ impl AudioEngine {
         Some(stream)
     }
 
+    /// Plays a local path, direct HTTP(S) URL, or `ytdlp://<target>` (piped through yt-dlp
+    /// into ffmpeg so YouTube Music / SoundCloud streams never hit 403 Forbidden).
     pub fn play_source(&self, source: String, start_ms: u64) -> Result<(), String> {
         self.stop_decoder();
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -196,57 +203,113 @@ impl AudioEngine {
             st.dsp.reset();
         }
 
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-v", "error"]);
-        if start_ms > 0 {
-            let secs = format!("{:.3}", start_ms as f64 / 1000.0);
-            cmd.args(["-ss", &secs]);
-        }
-        if source.starts_with("http://") || source.starts_with("https://") {
-            cmd.args([
-                "-reconnect",
-                "1",
-                "-reconnect_streamed",
-                "1",
-                "-reconnect_delay_max",
-                "3",
-            ]);
-        }
-        cmd.args([
-            "-i",
-            &source,
-            "-vn",
-            "-f",
-            "f32le",
-            "-acodec",
-            "pcm_f32le",
-            "-ar",
-            &SAMPLE_RATE.to_string(),
-            "-ac",
-            "2",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        let (feeder_opt, mut decoder) = if let Some(target) = source.strip_prefix("ytdlp://") {
+            let mut ytdlp = Command::new("yt-dlp");
+            ytdlp
+                .args([
+                    "-f",
+                    "bestaudio[ext=m4a]/bestaudio/best",
+                    "--no-warnings",
+                    "--no-playlist",
+                    "-o",
+                    "-",
+                    target,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let mut feeder = ytdlp
+                .spawn()
+                .map_err(|e| format!("Failed to start yt-dlp stream: {e}"))?;
+            let pipe_out = feeder
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed to attach yt-dlp stdout".to_string())?;
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
-        let mut stdout = child
+            let mut ff = Command::new("ffmpeg");
+            ff.args(["-nostdin", "-v", "error", "-i", "pipe:0"]);
+            if start_ms > 0 {
+                let secs = format!("{:.3}", start_ms as f64 / 1000.0);
+                ff.args(["-ss", &secs]);
+            }
+            ff.args([
+                "-vn",
+                "-f",
+                "f32le",
+                "-acodec",
+                "pcm_f32le",
+                "-ar",
+                &SAMPLE_RATE.to_string(),
+                "-ac",
+                "2",
+                "pipe:1",
+            ])
+            .stdin(Stdio::from(pipe_out))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+            let dec = ff
+                .spawn()
+                .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
+            (Some(feeder), dec)
+        } else {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-v", "error"]);
+            if start_ms > 0 {
+                let secs = format!("{:.3}", start_ms as f64 / 1000.0);
+                cmd.args(["-ss", &secs]);
+            }
+            if source.starts_with("http://") || source.starts_with("https://") {
+                cmd.args([
+                    "-reconnect",
+                    "1",
+                    "-reconnect_streamed",
+                    "1",
+                    "-reconnect_delay_max",
+                    "3",
+                ]);
+            }
+            cmd.args([
+                "-i",
+                &source,
+                "-vn",
+                "-f",
+                "f32le",
+                "-acodec",
+                "pcm_f32le",
+                "-ar",
+                &SAMPLE_RATE.to_string(),
+                "-ac",
+                "2",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+            let dec = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
+            (None, dec)
+        };
+
+        let mut stdout = decoder
             .stdout
             .take()
             .ok_or_else(|| "Failed to attach ffmpeg stdout".to_string())?;
-        *self.decoder_child.lock().unwrap() = Some(child);
+        {
+            let mut slots = self.children.lock().unwrap();
+            slots.feeder = feeder_opt;
+            slots.decoder = Some(decoder);
+        }
 
         let shared = self.shared.clone();
         let generation = self.generation.clone();
-        let child_slot = self.decoder_child.clone();
+        let children = self.children.clone();
 
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while generation.load(Ordering::SeqCst) == gen {
-                // Backpressure when ring buffer is nearly full.
                 loop {
                     if generation.load(Ordering::SeqCst) != gen {
                         return;
@@ -285,8 +348,12 @@ impl AudioEngine {
                 }
             }
             if generation.load(Ordering::SeqCst) == gen {
-                if let Some(mut c) = child_slot.lock().unwrap().take() {
+                let mut slots = children.lock().unwrap();
+                if let Some(mut c) = slots.decoder.take() {
                     let _ = c.wait();
+                }
+                if let Some(mut f) = slots.feeder.take() {
+                    let _ = f.wait();
                 }
             }
         });
@@ -367,9 +434,14 @@ impl AudioEngine {
 
     fn stop_decoder(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(mut c) = self.decoder_child.lock().unwrap().take() {
+        let mut slots = self.children.lock().unwrap();
+        if let Some(mut c) = slots.decoder.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if let Some(mut f) = slots.feeder.take() {
+            let _ = f.kill();
+            let _ = f.wait();
         }
     }
 }

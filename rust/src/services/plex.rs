@@ -30,8 +30,21 @@ fn clean_base(url: &str) -> Result<String, String> {
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(12))
         .build()
+}
+
+fn format_ureq_err(prefix: &str, err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(401, _) => {
+            format!("{prefix}: unauthorized (HTTP 401) — invalid or expired X-Plex-Token (try Sign in with Plex.tv PIN)")
+        }
+        ureq::Error::Status(404, _) => {
+            format!("{prefix}: not found (HTTP 404) — check the Plex server URL")
+        }
+        ureq::Error::Status(code, _) => format!("{prefix}: HTTP {code}"),
+        ureq::Error::Transport(t) => format!("{prefix}: could not reach server ({t})"),
+    }
 }
 
 fn apply_plex_headers(req: ureq::Request, token: &str, client_id: &str) -> ureq::Request {
@@ -58,7 +71,7 @@ pub fn start_pin() -> Result<Value, String> {
         &client_id,
     )
     .call()
-    .map_err(|e| format!("Plex PIN request failed: {e}"))?;
+    .map_err(|e| format_ureq_err("Plex PIN request failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let id = body["id"].as_i64().unwrap_or(0);
     let code = body["code"].as_str().unwrap_or("").to_string();
@@ -83,7 +96,7 @@ pub fn poll_pin(pin_id: i64, client_id: &str) -> Result<Option<String>, String> 
         client_id,
     )
     .call()
-    .map_err(|e| format!("Plex PIN poll failed: {e}"))?;
+    .map_err(|e| format_ureq_err("Plex PIN poll failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     Ok(body["authToken"]
         .as_str()
@@ -91,43 +104,172 @@ pub fn poll_pin(pin_id: i64, client_id: &str) -> Result<Option<String>, String> 
         .map(str::to_string))
 }
 
-/// Connects to a Plex server directly with URL + X-Plex-Token and discovers its Music section.
-pub fn connect(server_url: &str, token: &str) -> Result<ServiceConfig, String> {
-    let base = clean_base(server_url)?;
-    let tok = token.trim();
-    if tok.is_empty() {
-        return Err("X-Plex-Token is required".into());
-    }
-    let client_id = format!("omamp-{:08x}", rand::random::<u32>());
+/// Discovers Plex Media Servers for a Plex.tv account token and returns the first reachable
+/// `(server_url, server_access_token, server_name)`.
+pub fn discover_server(
+    account_token: &str,
+    preferred_url: &str,
+    client_id: &str,
+) -> Result<(String, String, String), String> {
     let resp = apply_plex_headers(
-        http_agent().get(&format!("{base}/library/sections")),
-        tok,
-        &client_id,
+        http_agent().get("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1"),
+        account_token,
+        client_id,
     )
     .call()
-    .map_err(|e| format!("Plex server check failed: {e}"))?;
+    .map_err(|e| format_ureq_err("Plex server discovery failed", e))?;
+    let resources: Vec<Value> = resp.into_json().map_err(|e| e.to_string())?;
 
-    let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let mut candidates: Vec<(String, String, String)> = Vec::new();
+    for res in &resources {
+        let provides = res["provides"].as_str().unwrap_or("");
+        if !provides.contains("server") {
+            continue;
+        }
+        let srv_token = res["accessToken"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(account_token)
+            .to_string();
+        let name = res["name"].as_str().unwrap_or("Plex").to_string();
+
+        // If user provided a specific server URL (e.g. Tailscale/LAN IP), try it with this server's token first!
+        if !preferred_url.trim().is_empty() {
+            if let Ok(cleaned) = clean_base(preferred_url) {
+                candidates.push((cleaned, srv_token.clone(), name.clone()));
+            }
+        }
+
+        if let Some(conns) = res["connections"].as_array() {
+            // Prefer local non-relay, then direct remote, then relay.
+            let mut sorted: Vec<&Value> = conns.iter().collect();
+            sorted.sort_by_key(|c| {
+                let local = c["local"].as_bool().unwrap_or(false);
+                let relay = c["relay"].as_bool().unwrap_or(false);
+                match (local, relay) {
+                    (true, false) => 0,
+                    (false, false) => 1,
+                    _ => 2,
+                }
+            });
+            for c in sorted {
+                if let Some(uri) = c["uri"].as_str() {
+                    candidates.push((
+                        uri.trim_end_matches('/').to_string(),
+                        srv_token.clone(),
+                        name.clone(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let probe_agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(4))
+        .build();
+    for (uri, tok, name) in candidates {
+        let test = apply_plex_headers(
+            probe_agent.get(&format!("{uri}/library/sections")),
+            &tok,
+            client_id,
+        )
+        .call();
+        if test.is_ok() {
+            return Ok((uri, tok, name));
+        }
+    }
+
+    Err("Signed into Plex.tv, but no reachable Plex Media Server was found. Enter your server URL (e.g. http://192.168.1.101:32400).".into())
+}
+
+/// Connects to a Plex server directly with URL + X-Plex-Token, OR auto-discovers the server
+/// from a Plex.tv account token (such as one obtained via Plex.tv PIN sign-in).
+pub fn connect(server_url: &str, token: &str) -> Result<ServiceConfig, String> {
+    let tok = token.trim();
+    if tok.is_empty() {
+        return Err("Provide an X-Plex-Token or sign in with Plex.tv PIN first".into());
+    }
+    if tok.len() == 4 && tok.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("That looks like a 4-character Plex PIN code, not an auth token. Approve the sign-in in your browser first.".into());
+    }
+
+    let client_id = format!("omamp-{:08x}", rand::random::<u32>());
+
+    // If URL is given, try connecting directly first; if 401 or blank URL, try Plex.tv resource
+    // discovery so a Plex.tv account token resolves the right server accessToken automatically.
+    let (base, effective_token, body) = if !server_url.trim().is_empty() {
+        let b = clean_base(server_url)?;
+        match apply_plex_headers(
+            http_agent().get(&format!("{b}/library/sections")),
+            tok,
+            &client_id,
+        )
+        .call()
+        {
+            Ok(resp) => {
+                let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+                (b, tok.to_string(), body)
+            }
+            Err(ureq::Error::Status(401, _)) => {
+                // Retry via Plex.tv resource discovery to exchange account token -> server accessToken.
+                let (disc_url, srv_tok, _) = discover_server(tok, &b, &client_id)?;
+                let resp = apply_plex_headers(
+                    http_agent().get(&format!("{disc_url}/library/sections")),
+                    &srv_tok,
+                    &client_id,
+                )
+                .call()
+                .map_err(|e| format_ureq_err("Plex server check failed", e))?;
+                let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+                (disc_url, srv_tok, body)
+            }
+            Err(e) => return Err(format_ureq_err("Plex server check failed", e)),
+        }
+    } else {
+        let (disc_url, srv_tok, _) = discover_server(tok, "", &client_id)?;
+        let resp = apply_plex_headers(
+            http_agent().get(&format!("{disc_url}/library/sections")),
+            &srv_tok,
+            &client_id,
+        )
+        .call()
+        .map_err(|e| format_ureq_err("Plex server check failed", e))?;
+        let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+        (disc_url, srv_tok, body)
+    };
+
     let dirs = body["MediaContainer"]["Directory"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let music_section = dirs
-        .iter()
-        .find(|d| d["type"].as_str() == Some("artist"))
-        .ok_or_else(|| "No Music library section found on this Plex server".to_string())?;
+    let music_section = dirs.iter().find(|d| d["type"].as_str() == Some("artist"));
 
-    let section_id = music_section["key"].as_str().unwrap_or("1").to_string();
-    let section_title = music_section["title"]
-        .as_str()
-        .unwrap_or("Music")
-        .to_string();
+    let (section_id, section_title) = match music_section {
+        Some(ms) => (
+            ms["key"].as_str().unwrap_or("1").to_string(),
+            ms["title"].as_str().unwrap_or("Music").to_string(),
+        ),
+        None => {
+            let names: Vec<&str> = dirs
+                .iter()
+                .filter_map(|d| d["title"].as_str())
+                .collect();
+            let detail = if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            };
+            return Err(format!(
+                "Connected to Plex, but no Music library was found on this server (libraries: {detail})."
+            ));
+        }
+    };
 
     Ok(ServiceConfig {
         service: ServiceKind::Plex,
         server_url: base,
         username: section_title,
-        token: tok.to_string(),
+        token: effective_token,
         extra: json!({ "section_id": section_id, "client_id": client_id }),
     })
 }
@@ -141,7 +283,7 @@ pub fn fetch_library(cfg: &ServiceConfig, limit: usize) -> Result<Vec<Track>, St
     );
     let resp = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id)
         .call()
-        .map_err(|e| format!("Plex library fetch failed: {e}"))?;
+        .map_err(|e| format_ureq_err("Plex library fetch failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let items = body["MediaContainer"]["Metadata"]
         .as_array()
@@ -163,7 +305,7 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
     );
     let resp = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id)
         .call()
-        .map_err(|e| format!("Plex search failed: {e}"))?;
+        .map_err(|e| format_ureq_err("Plex search failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let items = body["MediaContainer"]["Metadata"]
         .as_array()
