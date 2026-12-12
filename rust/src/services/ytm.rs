@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -29,58 +31,160 @@ fn web_remix_context() -> Value {
     })
 }
 
-/// Parses either a raw HTTP `Cookie:` header string or a Netscape `cookies.txt` file
-/// into a clean `name=value; ...` cookie header.
-fn resolve_cookie_header(input: &str) -> String {
+fn keyring_suffix() -> &'static str {
+    // Detect active Linux secret-service keyring so Chromium/Chrome v11 cookies decrypt automatically.
+    let has_gnome = Command::new("pgrep")
+        .args(["-x", "gnome-keyring-d"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+        || Command::new("pgrep")
+            .args(["-f", "gnome-keyring-daemon"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    if has_gnome {
+        return "+gnomekeyring";
+    }
+    let has_kwallet = Command::new("pgrep")
+        .args(["-f", "kwalletd"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if has_kwallet {
+        return "+kwallet";
+    }
+    ""
+}
+
+/// Normalizes a user-supplied browser name into yt-dlp `--cookies-from-browser` specs to try.
+/// Supports explicit `browser+keyring:profile` specs (like `chrome+gnomekeyring:Default`) as well
+/// as friendly names (`chrome`, `chromium`, `brave`, `firefox`, `auto`).
+fn candidate_browser_specs(input: &str) -> Vec<String> {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if Path::new(trimmed).is_file() {
-        if let Ok(content) = fs::read_to_string(trimmed) {
-            let mut pairs = Vec::new();
-            for line in content.lines() {
-                let l = line.trim();
-                if l.is_empty() || l.starts_with('#') {
-                    continue;
-                }
-                let cols: Vec<&str> = l.split('\t').collect();
-                if cols.len() >= 7 {
-                    let domain = cols[0];
-                    if domain.contains("youtube.com") || domain.contains("google.com") {
-                        pairs.push(format!("{}={}", cols[5], cols[6]));
-                    }
-                }
+    let lower = trimmed.to_ascii_lowercase();
+    let kr = keyring_suffix();
+
+    if lower.is_empty() || lower == "auto" {
+        let mut list = Vec::new();
+        for b in ["chrome", "chromium", "brave", "vivaldi", "edge"] {
+            if !kr.is_empty() {
+                list.push(format!("{b}{kr}:Default"));
+                list.push(format!("{b}{kr}"));
             }
-            if !pairs.is_empty() {
-                return pairs.join("; ");
+            list.push(b.to_string());
+        }
+        list.push("firefox".to_string());
+        return list;
+    }
+
+    // Preserve explicit yt-dlp specs containing `+` or `:` verbatim (just lowercase the browser prefix).
+    if trimmed.contains('+') || trimmed.contains(':') {
+        return vec![trimmed.to_string()];
+    }
+
+    let base = match lower.as_str() {
+        "google chrome" | "chrome" => "chrome",
+        "chromium" => "chromium",
+        "brave" | "brave browser" => "brave",
+        "firefox" | "mozilla firefox" => "firefox",
+        "edge" | "microsoft edge" => "edge",
+        "vivaldi" => "vivaldi",
+        "opera" => "opera",
+        other => other,
+    };
+
+    let mut out = Vec::new();
+    if base != "firefox" && !kr.is_empty() {
+        out.push(format!("{base}{kr}:Default"));
+        out.push(format!("{base}{kr}"));
+    }
+    out.push(base.to_string());
+    out
+}
+
+/// Uses cliamp's zero-network `yt-dlp` browser cookie export trick to extract `.youtube.com`
+/// cookies from the user's existing browser session without ever asking the user to copy cookies.
+fn export_youtube_cookies_from_browser(spec: &str) -> Result<HashMap<String, String>, String> {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "omamp-ytm-cookies-{}-{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("create temp dir: {e}"))?;
+    let cookie_file: PathBuf = tmp_dir.join("cookies.txt");
+    fs::write(&cookie_file, "# Netscape HTTP Cookie File\n")
+        .map_err(|e| format!("prepare cookie file: {e}"))?;
+
+    let mut child = Command::new("yt-dlp")
+        .args([
+            "--ignore-config",
+            "--no-cache-dir",
+            "--simulate",
+            "--cookies-from-browser",
+            spec,
+            "--cookies",
+        ])
+        .arg(&cookie_file)
+        .args(["--load-info-json", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            format!("Failed to invoke yt-dlp: {e}")
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"[]");
+    }
+    let output = child.wait_with_output().map_err(|e| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        format!("yt-dlp cookie export failed: {e}")
+    })?;
+
+    let raw = fs::read_to_string(&cookie_file).unwrap_or_default();
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    if !output.status.success() && raw.lines().count() <= 1 {
+        return Err(format!("Could not read cookies from '{spec}'"));
+    }
+
+    let mut cookies = HashMap::new();
+    for line in raw.lines() {
+        if line.is_empty() || (line.starts_with('#') && !line.starts_with("#HttpOnly_")) {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() >= 7 {
+            let dom = cols[0].trim_start_matches("#HttpOnly_");
+            if dom.ends_with("youtube.com") {
+                cookies.insert(cols[5].to_string(), cols[6].to_string());
             }
         }
     }
-    trimmed
-        .strip_prefix("Cookie:")
-        .or_else(|| trimmed.strip_prefix("cookie:"))
-        .unwrap_or(trimmed)
-        .trim()
-        .to_string()
-}
 
-fn extract_sapisid(cookie_header: &str) -> Option<String> {
-    for part in cookie_header.split(';') {
-        let (k, v) = part.trim().split_once('=')?;
-        let key = k.trim();
-        if key == "SAPISID" || key == "__Secure-3PAPISID" || key == "__Secure-1PAPISID" {
-            let val = v.trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
+    if cookies.contains_key("SAPISID") || cookies.contains_key("__Secure-3PAPISID") {
+        Ok(cookies)
+    } else {
+        Err(format!(
+            "No signed-in YouTube Music session found in '{spec}'"
+        ))
     }
-    None
 }
 
-fn sapisid_auth_header(cookie_header: &str) -> Option<String> {
-    let sapisid = extract_sapisid(cookie_header)?;
+fn sapisid_auth_header(cookies: &HashMap<String, String>) -> Option<String> {
+    let sapisid = cookies
+        .get("SAPISID")
+        .or_else(|| cookies.get("__Secure-3PAPISID"))
+        .or_else(|| cookies.get("__Secure-1PAPISID"))?;
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -91,7 +195,19 @@ fn sapisid_auth_header(cookie_header: &str) -> Option<String> {
     Some(format!("SAPISIDHASH {ts}_{hash}"))
 }
 
-fn innertube_post(endpoint: &str, body: Value, cookie_header: &str) -> Result<Value, String> {
+fn cookie_header_from_map(cookies: &HashMap<String, String>) -> String {
+    cookies
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn innertube_post(
+    endpoint: &str,
+    body: Value,
+    cookies: Option<&HashMap<String, String>>,
+) -> Result<Value, String> {
     let url = format!("{YTM_ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
     let mut req = http_agent()
         .post(&url)
@@ -102,9 +218,11 @@ fn innertube_post(endpoint: &str, body: Value, cookie_header: &str) -> Result<Va
         .set("X-YouTube-Client-Name", "67")
         .set("X-YouTube-Client-Version", "1.20241120.01.00");
 
-    if !cookie_header.is_empty() {
-        req = req.set("Cookie", cookie_header);
-        if let Some(auth) = sapisid_auth_header(cookie_header) {
+    if let Some(map) = cookies.filter(|m| !m.is_empty()) {
+        req = req
+            .set("Cookie", &cookie_header_from_map(map))
+            .set("X-Goog-AuthUser", "0");
+        if let Some(auth) = sapisid_auth_header(map) {
             req = req
                 .set("Authorization", &auth)
                 .set("X-Origin", YTM_ORIGIN);
@@ -118,11 +236,9 @@ fn innertube_post(endpoint: &str, body: Value, cookie_header: &str) -> Result<Va
         .map_err(|e| format!("YouTube Music response decode failed: {e}"))
 }
 
-/// Connects YouTube Music.
-/// - `cookie_or_path`: optional raw `Cookie:` header from music.youtube.com or path to a `cookies.txt`
-///   file (enables loading your own Liked Music and YouTube Music playlists).
-/// - Leave blank for public YouTube Music song search & playback via `yt-dlp`.
-pub fn connect(cookie_or_path: &str) -> Result<ServiceConfig, String> {
+/// Connects YouTube Music using the user's existing browser session (matching cliamp's
+/// `--cookies-from-browser` + automatic Linux keyring detection). No cookie copying or OAuth needed.
+pub fn connect(browser_input: &str) -> Result<ServiceConfig, String> {
     let ok = Command::new("yt-dlp")
         .arg("--version")
         .output()
@@ -132,71 +248,89 @@ pub fn connect(cookie_or_path: &str) -> Result<ServiceConfig, String> {
         return Err("yt-dlp is not installed on PATH (install yt-dlp to enable YouTube Music)".into());
     }
 
-    let cookie_header = resolve_cookie_header(cookie_or_path);
-    let has_auth = sapisid_auth_header(&cookie_header).is_some();
-    if !cookie_or_path.trim().is_empty() && !has_auth {
-        return Err(
-            "To load your YouTube Music playlists, paste a Cookie header from music.youtube.com (containing SAPISID) or a cookies.txt path — or leave blank for public YouTube Music search."
-                .into(),
-        );
+    let candidates = candidate_browser_specs(browser_input);
+    let mut resolved_spec = String::new();
+    for spec in &candidates {
+        if export_youtube_cookies_from_browser(spec).is_ok() {
+            resolved_spec = spec.clone();
+            break;
+        }
     }
 
-    let label = if has_auth {
-        "Signed in (Cookie)".to_string()
+    let (username, authenticated) = if !resolved_spec.is_empty() {
+        (format!("Browser: {resolved_spec}"), true)
+    } else if !browser_input.trim().is_empty() && !browser_input.trim().eq_ignore_ascii_case("auto")
+    {
+        return Err(format!(
+            "Could not find a signed-in YouTube Music session in '{}'. Sign in to music.youtube.com in your browser, or use a yt-dlp spec like chrome+gnomekeyring:Default.",
+            browser_input.trim()
+        ));
     } else {
-        "YouTube Music (Search)".to_string()
+        ("Public search (no browser session)".to_string(), false)
     };
 
     Ok(ServiceConfig {
         service: ServiceKind::YouTubeMusic,
         server_url: YTM_ORIGIN.to_string(),
-        username: label,
-        token: cookie_header,
-        extra: json!({ "authenticated": has_auth }),
+        username,
+        token: String::new(),
+        extra: json!({
+            "cookies_from_browser": resolved_spec,
+            "authenticated": authenticated
+        }),
     })
 }
 
-/// Fetches the user's own Liked Music (`VLLM`) when authenticated with a YouTube Music cookie.
-/// Returns an empty list (never random videos) when not signed in so the user can search cleanly.
-pub fn fetch_library(cfg: &ServiceConfig) -> Result<Vec<Track>, String> {
-    if cfg.token.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let body = json!({
-        "context": web_remix_context(),
-        "browseId": "VLLM"
-    });
-    let data = innertube_post("browse", body, &cfg.token)?;
-    Ok(extract_tracks(&data, 200))
+fn load_cookies_for_cfg(cfg: &ServiceConfig) -> Option<HashMap<String, String>> {
+    let spec = cfg.extra["cookies_from_browser"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())?;
+    export_youtube_cookies_from_browser(spec).ok()
 }
 
-/// Fetches the user's personal YouTube Music playlists as `(playlist_name, tracks)` pairs.
-pub fn fetch_user_playlists(cfg: &ServiceConfig) -> Result<Vec<(String, Vec<Track>)>, String> {
-    if cfg.token.trim().is_empty() {
-        return Ok(Vec::new());
-    }
+/// Fetches the user's real YouTube Music playlists and tracks using their browser session.
+/// Returns `(all_unique_tracks, vec_of_(playlist_name, playlist_tracks))`.
+pub fn fetch_library_and_playlists(
+    cfg: &ServiceConfig,
+) -> Result<(Vec<Track>, Vec<(String, Vec<Track>)>), String> {
+    let Some(cookies) = load_cookies_for_cfg(cfg) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+
     let body = json!({
         "context": web_remix_context(),
         "browseId": "FEmusic_liked_playlists"
     });
-    let data = innertube_post("browse", body, &cfg.token)?;
+    let data = innertube_post("browse", body, Some(&cookies))?;
     let mut playlist_refs = Vec::new();
     collect_playlist_refs(&data, &mut playlist_refs);
 
-    let mut out = Vec::new();
-    for (title, browse_id) in playlist_refs.into_iter().take(12) {
+    let mut all_tracks: Vec<Track> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut playlists_out: Vec<(String, Vec<Track>)> = Vec::new();
+
+    for (title, browse_id) in playlist_refs.into_iter().take(25) {
+        if browse_id == "VLSS" {
+            continue; // Skip "Sounds from Shorts"
+        }
         let pbody = json!({
             "context": web_remix_context(),
             "browseId": browse_id
         });
-        if let Ok(pdata) = innertube_post("browse", pbody, &cfg.token) {
+        if let Ok(pdata) = innertube_post("browse", pbody, Some(&cookies)) {
             let tracks = extract_tracks(&pdata, 100);
             if !tracks.is_empty() {
-                out.push((title, tracks));
+                for t in &tracks {
+                    if seen_ids.insert(t.id.clone()) {
+                        all_tracks.push(t.clone());
+                    }
+                }
+                playlists_out.push((title, tracks));
             }
         }
     }
-    Ok(out)
+
+    Ok((all_tracks, playlists_out))
 }
 
 /// Searches official YouTube Music **Songs** via YouTube Music's Innertube `WEB_REMIX` API
@@ -206,27 +340,34 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let cookie = cfg.map(|c| c.token.as_str()).unwrap_or("");
+    let cookies = cfg.and_then(load_cookies_for_cfg);
     let body = json!({
         "context": web_remix_context(),
         "query": q,
         // Official YouTube Music "Songs" filter param.
         "params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
     });
-    let data = innertube_post("search", body, cookie)?;
-    let tracks = extract_tracks(&data, limit.clamp(1, 50));
-    Ok(tracks)
+    let data = innertube_post("search", body, cookies.as_ref())?;
+    Ok(extract_tracks(&data, limit.clamp(1, 50)))
 }
 
-/// Returns a `ytdlp://` stream reference so `AudioEngine` pipes `yt-dlp -o -` directly into
-/// `ffmpeg` (avoiding Google's HTTP 403 rejection of raw ffmpeg URL fetches).
-pub fn resolve_stream(_cfg: Option<&ServiceConfig>, video_id: &str) -> Result<String, String> {
+/// Returns a `ytdlp://` stream reference (carrying the browser cookie spec when configured)
+/// so `AudioEngine` pipes `yt-dlp -o -` directly into `ffmpeg` with zero 403 errors.
+pub fn resolve_stream(cfg: Option<&ServiceConfig>, video_id: &str) -> Result<String, String> {
     let target = if video_id.starts_with("http://") || video_id.starts_with("https://") {
         video_id.to_string()
     } else {
         format!("{YTM_ORIGIN}/watch?v={video_id}")
     };
-    Ok(format!("ytdlp://{target}"))
+    let browser = cfg
+        .and_then(|c| c.extra["cookies_from_browser"].as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if browser.is_empty() {
+        Ok(format!("ytdlp://{target}"))
+    } else {
+        Ok(format!("ytdlp+cookies://{browser}|{target}"))
+    }
 }
 
 pub fn resolve_search_audio_url(query: &str) -> Result<String, String> {
@@ -283,7 +424,7 @@ fn collect_playlist_refs(val: &Value, out: &mut Vec<(String, String)>) {
                 let browse_id = r["navigationEndpoint"]["browseEndpoint"]["browseId"]
                     .as_str()
                     .unwrap_or("");
-                if browse_id.starts_with("VL") && browse_id != "VLLM" {
+                if browse_id.starts_with("VL") {
                     let title = join_runs(&r["title"]["runs"]);
                     if !title.is_empty() && !out.iter().any(|(_, id)| id == browse_id) {
                         out.push((title, browse_id.to_string()));
@@ -324,7 +465,9 @@ fn parse_responsive_item(r: &Value) -> Option<Track> {
     let mut duration_ms = 0_u64;
 
     if let Some(meta_col) = flex.get(1) {
-        if let Some(runs) = meta_col["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array() {
+        if let Some(runs) =
+            meta_col["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
+        {
             let mut parts: Vec<String> = Vec::new();
             let mut current = String::new();
             for run in runs {
@@ -342,7 +485,6 @@ fn parse_responsive_item(r: &Value) -> Option<Track> {
                 parts.push(current.trim().to_string());
             }
 
-            // Filter out leading "Song" / "Video" labels if present.
             if parts
                 .first()
                 .is_some_and(|p| p.eq_ignore_ascii_case("song") || p.eq_ignore_ascii_case("video"))
@@ -364,10 +506,20 @@ fn parse_responsive_item(r: &Value) -> Option<Track> {
         }
     }
 
+    if album.is_empty() {
+        if let Some(col2) = flex.get(2) {
+            let txt = join_runs(&col2["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]);
+            if !txt.is_empty() && !txt.ends_with("plays") {
+                album = txt;
+            }
+        }
+    }
+
     if duration_ms == 0 {
         if let Some(fixed) = r["fixedColumns"].as_array() {
             for col in fixed {
-                let txt = join_runs(&col["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"]);
+                let txt =
+                    join_runs(&col["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"]);
                 if let Some(ms) = parse_mm_ss(&txt) {
                     duration_ms = ms;
                     break;

@@ -28,6 +28,7 @@ Dialog {
         passField.text = ""
         tokenField.text = ""
         extraField.text = ""
+        ytmBrowserCombo.currentIndex = 0
 
         for (let i = 0; i < backend.services.length; ++i) {
             const s = backend.services[i]
@@ -248,14 +249,42 @@ Dialog {
             }
         }
 
-        // Extra field (Client ID for Spotify/SoundCloud, or Cookie header / cookies.txt for YouTube Music)
+        // YouTube Music browser session picker (zero cookie copying — reads your existing browser session via yt-dlp + keyring)
+        ColumnLayout {
+            visible: root.serviceKey === "ytm"
+            Layout.fillWidth: true
+            spacing: 8
+
+            Label {
+                Layout.fillWidth: true
+                font.pixelSize: 12
+                color: theme.colors.dark_foreground || theme.foreground
+                text: qsTr("Browser session (loads your YouTube Music playlists automatically):")
+                wrapMode: Text.Wrap
+            }
+
+            ComboBox {
+                id: ytmBrowserCombo
+                Layout.fillWidth: true
+                Material.roundedScale: theme.radius
+                model: ["Auto-detect", "Chrome", "Chromium", "Brave", "Firefox", "Custom"]
+            }
+
+            TextField {
+                id: ytmCustomField
+                visible: ytmBrowserCombo.currentIndex === 5
+                Layout.fillWidth: true
+                placeholderText: qsTr("yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)")
+                onAccepted: saveBtn.clicked()
+            }
+        }
+
+        // Extra field (Client ID for Spotify/SoundCloud)
         TextField {
             id: extraField
-            visible: root.serviceKey === "spotify" || root.serviceKey === "soundcloud" || root.serviceKey === "ytm"
+            visible: root.serviceKey === "spotify" || root.serviceKey === "soundcloud"
             Layout.fillWidth: true
-            placeholderText: root.serviceKey === "ytm"
-                ? qsTr("Optional: music.youtube.com Cookie header or cookies.txt path")
-                : qsTr("Client ID (optional)")
+            placeholderText: qsTr("Client ID (optional)")
             onAccepted: saveBtn.clicked()
         }
 
@@ -268,7 +297,7 @@ Dialog {
             text: root.serviceKey === "spotify"
                 ? qsTr("Spotify library & search use the Web API; audio streams match natively through yt-dlp with no Electron or Widevine.")
                 : root.serviceKey === "ytm"
-                ? qsTr("Leave blank to search official YouTube Music songs. Paste a Cookie header from music.youtube.com DevTools (or cookies.txt path) to import your Liked Music and playlists.")
+                ? qsTr("Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.")
                 : qsTr("SoundCloud supports OAuth tokens, public client IDs, or public search via yt-dlp.")
         }
 
@@ -316,6 +345,15 @@ Dialog {
                         }
                         root.close()
                     } else {
+                        let ytmSpec = "auto"
+                        if (root.serviceKey === "ytm") {
+                            const idx = ytmBrowserCombo.currentIndex
+                            if (idx === 1) ytmSpec = "chrome"
+                            else if (idx === 2) ytmSpec = "chromium"
+                            else if (idx === 3) ytmSpec = "brave"
+                            else if (idx === 4) ytmSpec = "firefox"
+                            else if (idx === 5) ytmSpec = ytmCustomField.text.trim()
+                        }
                         root.connecting = true
                         backend.connectService(root.serviceKey, {
                             server_url: urlField.text.trim(),
@@ -323,7 +361,7 @@ Dialog {
                             password: passField.text,
                             token: tokenField.text.trim() || (root.serviceKey === "plex" ? backend.plexAuthToken : ""),
                             client_id: extraField.text.trim(),
-                            cookie: extraField.text.trim()
+                            cookies_from_browser: ytmSpec
                         })
                     }
                 }

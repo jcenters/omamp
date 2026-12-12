@@ -11,6 +11,7 @@
   "All Music": "All Music",
   "Bars": "Bars",
   "Browse": "Browse",
+  "Browser session (loads your YouTube Music playlists automatically):": "Browser session (loads your YouTube Music playlists automatically):",
   "Clear": "Clear",
   "Client ID (optional)": "Client ID (optional)",
   "Close": "Close",
@@ -32,7 +33,6 @@
   "Folder path (e.g. ~/Music)": "Folder path (e.g. ~/Music)",
   "Hide panel": "Hide panel",
   "Keyboard shortcuts": "Keyboard shortcuts",
-  "Leave blank to search official YouTube Music songs. Paste a Cookie header from music.youtube.com DevTools (or cookies.txt path) to import your Liked Music and playlists.": "Leave blank to search official YouTube Music songs. Paste a Cookie header from music.youtube.com DevTools (or cookies.txt path) to import your Liked Music and playlists.",
   "Loading": "Loading",
   "Local": "Local",
   "Lyrics": "Lyrics",
@@ -46,7 +46,6 @@
   "Now": "Now",
   "Now Playing, Lyrics, EQ, or Queue": "Now Playing, Lyrics, EQ, or Queue",
   "Omamp": "Omamp",
-  "Optional: music.youtube.com Cookie header or cookies.txt path": "Optional: music.youtube.com Cookie header or cookies.txt path",
   "PIN: %1 — approve in browser": "PIN: %1 — approve in browser",
   "PLAYLISTS": "PLAYLISTS",
   "Panel": "Panel",
@@ -83,6 +82,8 @@
   "Toggle side panel or mini mode": "Toggle side panel or mini mode",
   "Type a song or artist in the search bar above and press Enter.": "Type a song or artist in the search bar above and press Enter.",
   "Username": "Username",
+  "Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.": "Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.",
   "Volume up, down, or mute": "Volume up, down, or mute",
-  "X-Plex-Token": "X-Plex-Token"
+  "X-Plex-Token": "X-Plex-Token",
+  "yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)": "yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)"
 }

@@ -522,7 +522,7 @@ fn dispatch_op(
                     req["token"].as_str().unwrap_or(""),
                 )?,
                 ServiceKind::YouTubeMusic => {
-                    services::ytm::connect(req["cookie"].as_str().or_else(|| req["cookies_from_browser"].as_str()).unwrap_or(""))?
+                    services::ytm::connect(req["cookies_from_browser"].as_str().unwrap_or("auto"))?
                 }
                 ServiceKind::SoundCloud => services::soundcloud::connect(
                     req["token"].as_str().unwrap_or(""),
@@ -541,28 +541,26 @@ fn dispatch_op(
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50).unwrap_or_default(),
                 ServiceKind::YouTubeMusic => {
-                    let liked = services::ytm::fetch_library(&cfg).unwrap_or_default();
-                    if let Ok(ytm_lists) = services::ytm::fetch_user_playlists(&cfg) {
-                        let mut st = state.lock().unwrap();
-                        let existing: Vec<String> = st
-                            .db
-                            .list_playlists()
-                            .into_iter()
-                            .map(|p| p.name)
-                            .collect();
-                        for (name, tracks) in ytm_lists {
-                            let pl_name = format!("YTM: {name}");
-                            if existing.contains(&pl_name) {
-                                continue;
-                            }
-                            if let Ok(pl) = st.db.create_playlist(&pl_name) {
-                                for t in &tracks {
-                                    let _ = st.db.add_track_to_playlist(&pl.id, t);
-                                }
+                    let (tracks, ytm_lists) = services::ytm::fetch_library_and_playlists(&cfg)?;
+                    let mut st = state.lock().unwrap();
+                    let existing: Vec<(String, String)> = st
+                        .db
+                        .list_playlists()
+                        .into_iter()
+                        .map(|p| (p.name, p.id))
+                        .collect();
+                    for (name, pl_tracks) in ytm_lists {
+                        let pl_name = format!("YTM: {name}");
+                        if let Some((_, old_id)) = existing.iter().find(|(n, _)| n == &pl_name) {
+                            let _ = st.db.delete_playlist(old_id);
+                        }
+                        if let Ok(pl) = st.db.create_playlist(&pl_name) {
+                            for t in &pl_tracks {
+                                let _ = st.db.add_track_to_playlist(&pl.id, t);
                             }
                         }
                     }
-                    liked
+                    tracks
                 }
                 ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
@@ -627,7 +625,28 @@ fn dispatch_op(
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 1000)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 1000)?,
                 ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50)?,
-                ServiceKind::YouTubeMusic => services::ytm::fetch_library(&cfg)?,
+                ServiceKind::YouTubeMusic => {
+                    let (tracks, ytm_lists) = services::ytm::fetch_library_and_playlists(&cfg)?;
+                    let mut st = state.lock().unwrap();
+                    let existing: Vec<(String, String)> = st
+                        .db
+                        .list_playlists()
+                        .into_iter()
+                        .map(|p| (p.name, p.id))
+                        .collect();
+                    for (name, pl_tracks) in ytm_lists {
+                        let pl_name = format!("YTM: {name}");
+                        if let Some((_, old_id)) = existing.iter().find(|(n, _)| n == &pl_name) {
+                            let _ = st.db.delete_playlist(old_id);
+                        }
+                        if let Ok(pl) = st.db.create_playlist(&pl_name) {
+                            for t in &pl_tracks {
+                                let _ = st.db.add_track_to_playlist(&pl.id, t);
+                            }
+                        }
+                    }
+                    tracks
+                }
                 ServiceKind::SoundCloud | ServiceKind::Local => Vec::new(),
             };
             let count = tracks.len();

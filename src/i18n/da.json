@@ -11,6 +11,7 @@
   "All Music": "Al musik",
   "Bars": "Søjler",
   "Browse": "Gennemse",
+  "Browser session (loads your YouTube Music playlists automatically):": "Browsersession (henter dine YouTube Music-playlister automatisk):",
   "Clear": "Ryd",
   "Client ID (optional)": "Klient-ID (valgfrit)",
   "Close": "Luk",
@@ -32,7 +33,6 @@
   "Folder path (e.g. ~/Music)": "Mappesti (f.eks. ~/Music)",
   "Hide panel": "Skjul panel",
   "Keyboard shortcuts": "Tastaturgenveje",
-  "Leave blank to search official YouTube Music songs. Paste a Cookie header from music.youtube.com DevTools (or cookies.txt path) to import your Liked Music and playlists.": "Lad feltet stå tomt for at søge i officielle YouTube Music-sange. Indsæt en Cookie-header fra music.youtube.com DevTools (eller sti til cookies.txt) for at hente din musik og dine playlister.",
   "Loading": "Indlæser",
   "Local": "Lokal",
   "Lyrics": "Sangtekst",
@@ -46,7 +46,6 @@
   "Now": "Nu",
   "Now Playing, Lyrics, EQ, or Queue": "Afspiller nu, sangtekst, EQ eller kø",
   "Omamp": "Omamp",
-  "Optional: music.youtube.com Cookie header or cookies.txt path": "Valgfrit: music.youtube.com Cookie-header eller cookies.txt-sti",
   "PIN: %1 — approve in browser": "PIN: %1 — godkend i browseren",
   "PLAYLISTS": "PLAYLISTER",
   "Panel": "Panel",
@@ -83,6 +82,8 @@
   "Toggle side panel or mini mode": "Vis/skjul sidepanel eller minitilstand",
   "Type a song or artist in the search bar above and press Enter.": "Skriv en sang eller kunstner i søgefeltet ovenfor og tryk Enter.",
   "Username": "Brugernavn",
+  "Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.": "Bruger din loggede browsersession (med automatisk GNOME Keyring / KWallet) til at hente playlister og streame via yt-dlp.",
   "Volume up, down, or mute": "Lydstyrke op, ned eller lydløs",
-  "X-Plex-Token": "X-Plex-Token"
+  "X-Plex-Token": "X-Plex-Token",
+  "yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)": "yt-dlp browser-spec (f.eks. chrome+gnomekeyring:Default)"
 }

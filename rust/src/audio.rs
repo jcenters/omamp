@@ -203,18 +203,25 @@ impl AudioEngine {
             st.dsp.reset();
         }
 
-        let (feeder_opt, mut decoder) = if let Some(target) = source.strip_prefix("ytdlp://") {
+        let ytdlp_spec: Option<(Option<&str>, &str)> = if let Some(rest) = source.strip_prefix("ytdlp+cookies://") {
+            rest.split_once('|').map(|(b, u)| (Some(b), u))
+        } else {
+            source.strip_prefix("ytdlp://").map(|u| (None, u))
+        };
+
+        let (feeder_opt, mut decoder) = if let Some((browser_opt, target)) = ytdlp_spec {
             let mut ytdlp = Command::new("yt-dlp");
+            ytdlp.args([
+                "-f",
+                "bestaudio[ext=m4a]/bestaudio/best",
+                "--no-warnings",
+                "--no-playlist",
+            ]);
+            if let Some(browser) = browser_opt.filter(|b| !b.is_empty()) {
+                ytdlp.args(["--cookies-from-browser", browser]);
+            }
             ytdlp
-                .args([
-                    "-f",
-                    "bestaudio[ext=m4a]/bestaudio/best",
-                    "--no-warnings",
-                    "--no-playlist",
-                    "-o",
-                    "-",
-                    target,
-                ])
+                .args(["-o", "-", target])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());

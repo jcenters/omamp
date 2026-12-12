@@ -625,7 +625,9 @@ void Backend::syncService(const QString &service) {
              [this](const QJsonObject &res) {
                  if (res.value(QStringLiteral("ok")).toBool()) {
                      reloadServices();
+                     reloadPlaylists();
                      reloadLibrary();
+                     refreshFromCore();
                  }
              });
 }

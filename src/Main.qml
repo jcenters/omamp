@@ -435,7 +435,7 @@ ApplicationWindow {
 
                             Button {
                                 visible: backend.activeService !== "all" && backend.activePlaylistId === ""
-                                         && backend.activeService !== "ytm" && backend.activeService !== "soundcloud"
+                                         && backend.activeService !== "soundcloud"
                                 text: qsTr("Refresh")
                                 flat: true
                                 Material.roundedScale: theme.radius
