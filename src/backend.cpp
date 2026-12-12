@@ -49,12 +49,26 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
     if (m_core->raw && enableIpc)
         omamp_set_ipc_callback(m_core->raw, &Backend::onIpcNotify, this);
 
-    // Only ticks while actively playing audio (zero idle polling).
-    m_playbackTimer.setInterval(50);
+    // Only ticks while actively playing audio (zero idle polling, zero JSON allocation).
+    m_playbackTimer.setInterval(33);
     connect(&m_playbackTimer, &QTimer::timeout, this, [this] {
-        const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("snapshot")}});
-        if (res.value(QStringLiteral("ok")).toBool())
-            applySnapshot(res.value(QStringLiteral("data")).toObject());
+        if (!m_core || !m_core->raw)
+            return;
+        OmampTelemetry tel{};
+        if (!omamp_poll_telemetry(m_core->raw, &tel))
+            return;
+        if (tel.track_ended || tel.playing != m_playing) {
+            refreshFromCore();
+            return;
+        }
+        const qint64 pos = static_cast<qint64>(tel.position_ms);
+        m_positionMs = m_durationMs > 0 ? std::min(pos, m_durationMs) : pos;
+        for (int i = 0; i < 32; ++i)
+            m_spectrum[i] = static_cast<double>(tel.spectrum[i]);
+        m_levelLeft = static_cast<double>(tel.level_left);
+        m_levelRight = static_cast<double>(tel.level_right);
+        updateActiveLyricsLine();
+        emit telemetryChanged();
     });
 
     // Only runs while waiting for the user to approve a Plex.tv PIN in their browser.
@@ -346,10 +360,15 @@ void Backend::seekRelativeMs(qint64 deltaMs) {
 }
 
 void Backend::prefetchTrack(const QVariantMap &track) {
-    if (track.value(QStringLiteral("service")).toString() != QStringLiteral("ytm"))
+    if (track.value(QStringLiteral("service")).toString() != QStringLiteral("ytm") || !m_core || !m_core->raw)
         return;
-    runSync({{QStringLiteral("op"), QStringLiteral("prefetch_track")},
-             {QStringLiteral("track"), QJsonObject::fromVariantMap(track)}});
+    // Fire-and-forget on a background thread so prefetching NEVER touches the GUI thread.
+    std::shared_ptr<CoreHolder> coreRef = m_core;
+    const QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("prefetch_track")},
+                          {QStringLiteral("track"), QJsonObject::fromVariantMap(track)}};
+    std::thread([coreRef, cmd]() {
+        callRust(coreRef->raw, cmd);
+    }).detach();
 }
 
 void Backend::cycleEqPreset(int delta) {

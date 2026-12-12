@@ -912,6 +912,47 @@ pub unsafe extern "C" fn omamp_ipc_call(cmd_json: *const c_char) -> *mut c_char 
     }
 }
 
+#[repr(C)]
+pub struct OmampTelemetry {
+    pub playing: bool,
+    pub track_ended: bool,
+    pub position_ms: u64,
+    pub level_left: f32,
+    pub level_right: f32,
+    pub spectrum: [f32; 32],
+}
+
+/// Zero-allocation, zero-JSON fast path called on the 30fps playback timer.
+/// Never touches the SQLite/state mutex unless a track naturally ended.
+#[no_mangle]
+pub unsafe extern "C" fn omamp_poll_telemetry(
+    ptr: *mut OmampCore,
+    out: *mut OmampTelemetry,
+) -> bool {
+    if ptr.is_null() || out.is_null() {
+        return false;
+    }
+    let core = &*ptr;
+    let ended = core.audio.take_track_ended();
+    if ended {
+        let _ = advance_track(&core.state, &core.audio, 1, true);
+    }
+    let (spec, l, r) = core.audio.telemetry();
+    let mut arr = [0.0_f32; 32];
+    for (dst, src) in arr.iter_mut().zip(spec.iter()) {
+        *dst = *src;
+    }
+    *out = OmampTelemetry {
+        playing: core.audio.is_playing(),
+        track_ended: ended,
+        position_ms: core.audio.position_ms(),
+        level_left: l,
+        level_right: r,
+        spectrum: arr,
+    };
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn omamp_string_free(s: *mut c_char) {
     if !s.is_null() {

@@ -1,22 +1,22 @@
 import QtQuick
 
-// Big block LED dot-matrix scrolling marquee drawn in the active Omarchy theme accent.
+// Big block LED dot-matrix scrolling marquee.
+// Renders the dot-matrix glyph strip ONCE when text/theme changes, then scrolls purely on the GPU (0 repaints/sec).
 Item {
     id: root
     implicitHeight: 96
+    clip: true
 
     property string text: ""
     property bool active: visible
-    property real scrollX: 0
     property real speedPxPerSec: 95
 
     readonly property int dotPitch: 11
     readonly property real dotRadius: 4.1
     readonly property int glyphCols: 5
     readonly property int glyphRows: 7
-    readonly property int charAdvance: 6 // 5 dot columns + 1 blank column
+    readonly property int charAdvance: 6
 
-    // Complete 5x7 LED dot-matrix pixel font (each string has 7 rows of 5 bits).
     readonly property var fontMap: ({
         "A": ["01110","10001","10001","11111","10001","10001","10001"],
         "B": ["11110","10001","10001","11110","10001","10001","11110"],
@@ -74,99 +74,118 @@ Item {
         "#": ["01010","11111","01010","01010","11111","01010","00000"]
     })
 
-    readonly property string normalizedText: {
-        const s = (root.text || "OMAMP").toUpperCase()
-        return s + "   •   "
-    }
+    readonly property string normalizedText: ((root.text || "OMAMP").toUpperCase().slice(0, 64)) + "   •   "
+    readonly property int stripWidth: Math.max(dotPitch * charAdvance, normalizedText.length * charAdvance * dotPitch)
 
-    readonly property int loopWidthPx: Math.max(1, normalizedText.length * charAdvance * dotPitch)
+    property real scrollOffset: 0
 
-    onTextChanged: {
-        scrollX = 0
-        canvas.requestPaint()
+    onNormalizedTextChanged: {
+        scrollOffset = 0
+        stripA.requestPaint()
+        stripB.requestPaint()
     }
 
     Connections {
         target: theme
-        function onChanged() { canvas.requestPaint() }
+        function onChanged() {
+            bgGrid.requestPaint()
+            stripA.requestPaint()
+            stripB.requestPaint()
+        }
     }
 
+    // Pure GPU x-translation animation (zero Canvas repaints while scrolling).
     FrameAnimation {
         running: root.active && root.visible && root.width > 0
         onTriggered: {
             const dt = Math.min(0.05, frameTime)
-            root.scrollX = (root.scrollX + root.speedPxPerSec * dt) % root.loopWidthPx
-            canvas.requestPaint()
+            root.scrollOffset = (root.scrollOffset + root.speedPxPerSec * dt) % root.stripWidth
         }
     }
 
-    Canvas {
-        id: canvas
-        anchors.fill: parent
+    function paintStrip(ctx, w, h) {
+        ctx.clearRect(0, 0, w, h)
+        if (w <= 0 || h <= 0)
+            return
+        const pitch = root.dotPitch
+        const radius = root.dotRadius
+        const topY = Math.round((h - root.glyphRows * pitch) / 2) + pitch / 2
+        const msg = root.normalizedText
+        ctx.fillStyle = theme.accent.toString()
 
+        for (let ci = 0; ci < msg.length; ++ci) {
+            const bitmap = root.fontMap[msg.charAt(ci)] || root.fontMap[" "]
+            const baseCol = ci * root.charAdvance
+            for (let lc = 0; lc < root.glyphCols; ++lc) {
+                const x = (baseCol + lc) * pitch + pitch * 0.5
+                for (let r = 0; r < root.glyphRows; ++r) {
+                    if (bitmap[r].charAt(lc) !== "1")
+                        continue
+                    const y = topY + r * pitch
+                    ctx.globalAlpha = theme.light ? 0.18 : 0.25
+                    ctx.beginPath()
+                    ctx.arc(x, y, radius * 1.4, 0, Math.PI * 2)
+                    ctx.fill()
+                    ctx.globalAlpha = 1.0
+                    ctx.beginPath()
+                    ctx.arc(x, y, radius, 0, Math.PI * 2)
+                    ctx.fill()
+                }
+            }
+        }
+        ctx.globalAlpha = 1.0
+    }
+
+    // Static unlit LED dot-matrix board (painted once on resize/theme change)
+    Canvas {
+        id: bgGrid
+        anchors.fill: parent
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
         onPaint: {
             const ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
             if (width <= 0 || height <= 0)
                 return
-
             const pitch = root.dotPitch
-            const radius = root.dotRadius
-            const colsVisible = Math.ceil(width / pitch) + 2
+            const radius = root.dotRadius * 0.78
+            const cols = Math.ceil(width / pitch) + 1
             const topY = Math.round((height - root.glyphRows * pitch) / 2) + pitch / 2
-
-            const msg = root.normalizedText
-            const msgCols = msg.length * root.charAdvance
-            if (msgCols <= 0)
-                return
-
-            const colOffset = Math.floor(root.scrollX / pitch)
-            const subPx = root.scrollX - colOffset * pitch
-
-            const offColor = theme.colors.selection.toString()
-            const onColor = theme.accent.toString()
-
-            // Pass 1: Subtle unlit dot-matrix board grid
             ctx.globalAlpha = theme.light ? 0.18 : 0.28
-            ctx.fillStyle = offColor
-            for (let c = 0; c < colsVisible; ++c) {
-                const x = c * pitch - subPx + pitch * 0.5
+            ctx.fillStyle = theme.colors.selection.toString()
+            for (let c = 0; c < cols; ++c) {
+                const x = c * pitch + pitch * 0.5
                 for (let r = 0; r < root.glyphRows; ++r) {
-                    const y = topY + r * pitch
                     ctx.beginPath()
-                    ctx.arc(x, y, radius * 0.78, 0, Math.PI * 2)
-                    ctx.fill()
-                }
-            }
-
-            // Pass 2: Soft LED glow halo + crisp lit dots
-            ctx.fillStyle = onColor
-            for (let c2 = 0; c2 < colsVisible; ++c2) {
-                const virtualCol = (colOffset + c2) % msgCols
-                const charIdx = Math.floor(virtualCol / root.charAdvance)
-                const localCol = virtualCol % root.charAdvance
-                if (localCol >= root.glyphCols)
-                    continue
-                const ch = msg.charAt(charIdx)
-                const bitmap = root.fontMap[ch] || root.fontMap[" "]
-                const x2 = c2 * pitch - subPx + pitch * 0.5
-
-                for (let r2 = 0; r2 < root.glyphRows; ++r2) {
-                    if (bitmap[r2].charAt(localCol) !== "1")
-                        continue
-                    const y2 = topY + r2 * pitch
-                    ctx.globalAlpha = theme.light ? 0.18 : 0.26
-                    ctx.beginPath()
-                    ctx.arc(x2, y2, radius * 1.45, 0, Math.PI * 2)
-                    ctx.fill()
-
-                    ctx.globalAlpha = 1.0
-                    ctx.beginPath()
-                    ctx.arc(x2, y2, radius, 0, Math.PI * 2)
+                    ctx.arc(x, topY + r * pitch, radius, 0, Math.PI * 2)
                     ctx.fill()
                 }
             }
             ctx.globalAlpha = 1.0
         }
+    }
+
+    // Seamless looping pair of pre-rendered dot-matrix strips scrolled on the GPU
+    Canvas {
+        id: stripA
+        x: -root.scrollOffset
+        y: 0
+        width: root.stripWidth
+        height: root.height
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: root.paintStrip(getContext("2d"), width, height)
+    }
+
+    Canvas {
+        id: stripB
+        x: root.stripWidth - root.scrollOffset
+        y: 0
+        width: root.stripWidth
+        height: root.height
+        visible: x < root.width
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: root.paintStrip(getContext("2d"), width, height)
     }
 }

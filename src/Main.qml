@@ -556,16 +556,81 @@ ApplicationWindow {
                                 color: theme.colors.muted || theme.foreground
                             }
 
-                            TextField {
-                                id: searchField
-                                objectName: "searchField"
+                            // Flat Omarchy search box (no Material floating label that clips inside the 56px bar)
+                            Rectangle {
                                 Layout.fillWidth: true
-                                Layout.maximumWidth: 320
-                                placeholderText: qsTr("Filter or press Enter to search service")
-                                text: backend.searchQuery
-                                onTextEdited: backend.setSearchQuery(text)
-                                onAccepted: backend.runRemoteSearch()
-                                Keys.onEscapePressed: focus = false
+                                Layout.maximumWidth: 340
+                                Layout.preferredHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: theme.colors.darker_background || theme.background
+                                border.color: searchField.activeFocus ? theme.accent : theme.colors.selection
+                                border.width: 1
+                                clip: true
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 6
+                                    spacing: 6
+
+                                    Item {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+
+                                        TextInput {
+                                            id: searchField
+                                            objectName: "searchField"
+                                            anchors.fill: parent
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            color: theme.foreground
+                                            selectionColor: theme.colors.selection
+                                            selectedTextColor: theme.foreground
+                                            font.pixelSize: 13
+                                            clip: true
+                                            text: backend.searchQuery
+                                            onTextEdited: backend.setSearchQuery(text)
+                                            onAccepted: backend.runRemoteSearch()
+                                            Keys.onEscapePressed: focus = false
+                                        }
+
+                                        Label {
+                                            anchors.fill: parent
+                                            verticalAlignment: Text.AlignVCenter
+                                            visible: searchField.text.length === 0
+                                            text: qsTr("Filter or press Enter to search service")
+                                            font.pixelSize: 13
+                                            color: theme.colors.muted || theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: searchField.text.length > 0
+                                        implicitWidth: 20
+                                        implicitHeight: 20
+                                        radius: Math.min(4, theme.radius)
+                                        color: clearSearchHover.hovered ? theme.colors.selection : "transparent"
+
+                                        HoverHandler { id: clearSearchHover }
+
+                                        IconGlyph {
+                                            anchors.centerIn: parent
+                                            name: "close"
+                                            size: 11
+                                            color: theme.colors.muted || theme.foreground
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                searchField.text = ""
+                                                backend.setSearchQuery("")
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             Button {
@@ -726,10 +791,7 @@ ApplicationWindow {
                                      : rowHover.hovered ? (theme.colors.lighter_background || theme.background)
                                      : "transparent"
 
-                                HoverHandler {
-                                    id: rowHover
-                                    onHoveredChanged: if (hovered) win.schedulePrefetch(modelData)
-                                }
+                                HoverHandler { id: rowHover }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -827,34 +889,58 @@ ApplicationWindow {
                                         text: backend.formatDuration(Number(modelData.duration_ms || 0))
                                     }
 
-                                    // Fixed-width action slot so hovering NEVER shifts any columns!
+                                    // Fixed-width lightweight action slot (no heavy Material Button per row; zero layout shift!)
                                     RowLayout {
                                         Layout.preferredWidth: 72
                                         spacing: 4
                                         opacity: (rowHover.hovered || isCurrent) ? 1.0 : 0.0
 
-                                        Button {
-                                            text: "+Q"
-                                            flat: true
-                                            enabled: rowHover.hovered || isCurrent
+                                        Rectangle {
                                             implicitWidth: 34
-                                            implicitHeight: 28
-                                            padding: 0
-                                            Material.roundedScale: theme.radius
-                                            onClicked: backend.enqueueTrack(modelData)
+                                            implicitHeight: 26
+                                            radius: Math.min(4, theme.radius)
+                                            color: qHover.hovered ? theme.colors.selection : "transparent"
+
+                                            HoverHandler { id: qHover }
+
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: "+Q"
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                enabled: rowHover.hovered || isCurrent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.enqueueTrack(modelData)
+                                            }
                                         }
 
-                                        Button {
-                                            text: "+P"
-                                            flat: true
-                                            enabled: rowHover.hovered || isCurrent
+                                        Rectangle {
                                             implicitWidth: 34
-                                            implicitHeight: 28
-                                            padding: 0
-                                            Material.roundedScale: theme.radius
-                                            onClicked: {
-                                                win.pendingTrackForPlaylist = modelData
-                                                addToPlaylistPopup.open()
+                                            implicitHeight: 26
+                                            radius: Math.min(4, theme.radius)
+                                            color: pHover.hovered ? theme.colors.selection : "transparent"
+
+                                            HoverHandler { id: pHover }
+
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: "+P"
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                enabled: rowHover.hovered || isCurrent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    win.pendingTrackForPlaylist = modelData
+                                                    addToPlaylistPopup.open()
+                                                }
                                             }
                                         }
                                     }

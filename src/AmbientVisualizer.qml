@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Full-window ambient LED dot-matrix marquee + full-screen FFT visualizer.
+// Full-window ambient LED dot-matrix marquee + pure GPU scene-graph LED-segmented FFT visualizer.
 // Activates automatically when the pointer leaves the window (or toggled with Shift+V).
 Rectangle {
     id: root
@@ -12,7 +12,6 @@ Rectangle {
 
     property bool active: false
     property int styleIndex: 0 // 0: LED Bars, 1: Mirror, 2: Scope
-    property var peaks: []
 
     signal dismissRequested()
 
@@ -21,25 +20,6 @@ Rectangle {
     Behavior on opacity {
         NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
     }
-
-    Connections {
-        target: backend
-        function onTelemetryChanged() {
-            if (root.visible)
-                visCanvas.requestPaint()
-        }
-    }
-
-    Connections {
-        target: theme
-        function onChanged() {
-            if (root.visible)
-                visCanvas.requestPaint()
-        }
-    }
-
-    onStyleIndexChanged: visCanvas.requestPaint()
-    onVisibleChanged: if (visible) visCanvas.requestPaint()
 
     ColumnLayout {
         anchors.fill: parent
@@ -72,112 +52,96 @@ Rectangle {
             opacity: 0.6
         }
 
-        // Full-screen LED-segmented FFT visualizer canvas
+        // Pure GPU LED-segmented 32-band FFT visualizer (zero Canvas rasterization per frame)
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            Canvas {
-                id: visCanvas
+            Item {
+                id: visPlot
                 anchors.fill: parent
                 anchors.leftMargin: 24
                 anchors.rightMargin: 24
                 anchors.topMargin: 18
-                anchors.bottomMargin: 24
+                anchors.bottomMargin: 28
+                clip: true
 
-                onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    if (width <= 0 || height <= 0)
-                        return
+                readonly property real gap: Math.max(4, Math.round(width / 160))
+                readonly property real barW: Math.max(6, (width - gap * 31) / 32)
+                readonly property int segStep: 11
 
-                    const bands = backend.spectrum || []
-                    const n = bands.length
-                    if (n === 0)
-                        return
+                // 32 GPU columns
+                Repeater {
+                    model: 32
+                    delegate: Item {
+                        required property int index
+                        readonly property real rawVal: Math.max(0.03, Math.min(1.0, Number(backend.spectrum[index]) || 0))
+                        property real peakVal: 0.03
 
-                    if (root.peaks.length !== n) {
-                        const arr = []
-                        for (let p = 0; p < n; ++p) arr.push(0.0)
-                        root.peaks = arr
+                        onRawValChanged: {
+                            if (rawVal >= peakVal) peakVal = rawVal
+                            else peakVal = Math.max(rawVal, peakVal * 0.94)
+                        }
+
+                        x: index * (visPlot.barW + visPlot.gap)
+                        y: 0
+                        width: visPlot.barW
+                        height: visPlot.height
+
+                        // Faint unlit column track (visible in Bars mode)
+                        Rectangle {
+                            visible: root.styleIndex === 0
+                            anchors.fill: parent
+                            color: theme.colors.selection
+                            opacity: theme.light ? 0.14 : 0.22
+                        }
+
+                        // Lit spectrum bar (snapped to LED brick rows in Bars mode)
+                        Rectangle {
+                            readonly property real rawH: Math.max(8, rawVal * visPlot.height)
+                            readonly property real snappedH: root.styleIndex === 0
+                                ? Math.max(visPlot.segStep, Math.round(rawH / visPlot.segStep) * visPlot.segStep)
+                                : rawH
+
+                            width: parent.width
+                            height: root.styleIndex === 2 ? Math.max(6, parent.width * 0.7) : snappedH
+                            y: root.styleIndex === 0
+                               ? (parent.height - height)
+                               : root.styleIndex === 1
+                               ? ((parent.height - height) / 2)
+                               : (parent.height - 8 - rawVal * (parent.height - 16) - height / 2)
+                            radius: root.styleIndex === 2 ? height / 2 : 0
+                            color: theme.accent
+                            opacity: rawVal > 0.05 ? 0.94 : 0.45
+                        }
+
+                        // Peak-hold LED cap
+                        Rectangle {
+                            visible: root.styleIndex === 0 && rawVal > 0.04
+                            width: parent.width
+                            height: 4
+                            y: Math.max(0, parent.height - Math.round((peakVal * visPlot.height) / visPlot.segStep) * visPlot.segStep - 6)
+                            color: theme.foreground
+                            opacity: 0.9
+                        }
                     }
+                }
 
-                    const accent = theme.accent.toString()
-                    const fg = theme.foreground.toString()
-                    const sel = theme.colors.selection.toString()
-                    const gap = Math.max(4, Math.round(width / (n * 5)))
-                    const barW = Math.max(6, (width - gap * (n - 1)) / n)
-
-                    if (root.styleIndex === 0) {
-                        // LED brick-segmented spectrum bars with floating peak caps
-                        const segH = 8
-                        const segGap = 3
-                        const step = segH + segGap
-                        const totalSegs = Math.max(6, Math.floor(height / step))
-
-                        for (let i = 0; i < n; ++i) {
-                            const v = Math.max(0.03, Math.min(1.0, Number(bands[i]) || 0))
-                            root.peaks[i] = Math.max(v, root.peaks[i] * 0.94)
-                            const litSegs = Math.max(1, Math.round(v * totalSegs))
-                            const peakSeg = Math.min(totalSegs - 1, Math.round(root.peaks[i] * totalSegs))
-                            const x = i * (barW + gap)
-
-                            // Faint unlit LED slots
-                            ctx.globalAlpha = theme.light ? 0.12 : 0.20
-                            ctx.fillStyle = sel
-                            for (let s = 0; s < totalSegs; ++s) {
-                                const sy = height - (s + 1) * step
-                                ctx.fillRect(x, sy, barW, segH)
-                            }
-
-                            // Lit LED bricks
-                            for (let s2 = 0; s2 < litSegs; ++s2) {
-                                const sy2 = height - (s2 + 1) * step
-                                const frac = s2 / totalSegs
-                                ctx.globalAlpha = 0.65 + 0.35 * frac
-                                ctx.fillStyle = accent
-                                ctx.fillRect(x, sy2, barW, segH)
-                            }
-
-                            // Floating peak-hold LED brick
-                            if (v > 0.04) {
-                                ctx.globalAlpha = 0.95
-                                ctx.fillStyle = fg
-                                const py = height - (peakSeg + 1) * step
-                                ctx.fillRect(x, py, barW, Math.max(3, segH * 0.6))
-                            }
-                        }
-                        ctx.globalAlpha = 1.0
-                    } else if (root.styleIndex === 1) {
-                        // Symmetric mirrored LED bars
-                        const mid = height / 2
-                        for (let j = 0; j < n; ++j) {
-                            const vm = Math.max(0.03, Math.min(1.0, Number(bands[j]) || 0))
-                            const hm = Math.max(4, vm * (mid - 8))
-                            const xm = j * (barW + gap)
-                            ctx.fillStyle = vm > 0.05 ? accent : sel
-                            ctx.globalAlpha = vm > 0.05 ? 0.92 : 0.35
-                            ctx.fillRect(xm, mid - hm, barW, hm * 2)
-                        }
-                        ctx.globalAlpha = 1.0
-                    } else {
-                        // Crisp glowing scope curve
-                        ctx.beginPath()
-                        ctx.strokeStyle = accent
-                        ctx.lineWidth = 3
-                        for (let k = 0; k < n; ++k) {
-                            const vs = Math.max(0.0, Math.min(1.0, Number(bands[k]) || 0))
-                            const xs = (k / Math.max(1, n - 1)) * width
-                            const ys = height - 12 - vs * (height - 24)
-                            if (k === 0) ctx.moveTo(xs, ys)
-                            else ctx.lineTo(xs, ys)
-                        }
-                        ctx.stroke()
+                // Crisp horizontal LED brick-gap mask lines (gives authentic segmented LED matrix at 0 CPU)
+                Repeater {
+                    model: root.styleIndex === 0 ? Math.max(0, Math.min(80, Math.ceil(visPlot.height / visPlot.segStep))) : 0
+                    delegate: Rectangle {
+                        required property int index
+                        x: 0
+                        y: visPlot.height - index * visPlot.segStep
+                        width: visPlot.width
+                        height: 3
+                        color: root.color
                     }
                 }
             }
 
-            // Quiet bottom-corner time & mode hint
+            // Quiet bottom-corner time & mode readout
             RowLayout {
                 anchors.left: parent.left
                 anchors.right: parent.right
