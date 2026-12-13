@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::model::{ServiceConfig, ServiceKind, Track};
+use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "Omamp";
@@ -95,6 +95,96 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
         .iter()
         .filter_map(|s| map_song(cfg, salt, s))
         .collect())
+}
+
+pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<BrowseCard> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let base = cfg.server_url.trim_end_matches('/');
+    let salt = cfg.extra["salt"].as_str().unwrap_or("");
+    let auth = make_auth_query(&cfg.username, &cfg.token, salt);
+    let url = format!("{base}/rest/getPlaylists?{auth}");
+    let Ok(resp) = http_agent().get(&url).call() else {
+        return Vec::new();
+    };
+    let Ok(body) = resp.into_json::<Value>() else {
+        return Vec::new();
+    };
+    let pls = body["subsonic-response"]["playlists"]["playlist"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for p in pls {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(id) = p["id"].as_str() else {
+            continue;
+        };
+        let title = p["name"].as_str().unwrap_or("").trim().to_string();
+        if title.is_empty() || !title.to_ascii_lowercase().contains(&q) {
+            continue;
+        }
+        let count = p["songCount"].as_u64().unwrap_or(0);
+        let subtitle = format!("{count} tracks");
+        let art_url = p["coverArt"]
+            .as_str()
+            .map(|cid| {
+                format!(
+                    "{base}/rest/getCoverArt?{auth}&id={}&size=400",
+                    urlencoding::encode(cid)
+                )
+            })
+            .unwrap_or_default();
+        out.push(BrowseCard {
+            kind: "playlist".to_string(),
+            service: "navidrome".to_string(),
+            browse_id: id.to_string(),
+            title,
+            subtitle,
+            art_url,
+        });
+    }
+    out
+}
+
+pub fn browse_playlist(
+    cfg: &ServiceConfig,
+    playlist_id: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    let base = cfg.server_url.trim_end_matches('/');
+    let salt = cfg.extra["salt"].as_str().unwrap_or("");
+    let auth = make_auth_query(&cfg.username, &cfg.token, salt);
+    let url = format!(
+        "{base}/rest/getPlaylist?{auth}&id={}",
+        urlencoding::encode(playlist_id)
+    );
+    let resp = http_agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("Navidrome playlist fetch failed: {e}"))?;
+    let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let pl = &body["subsonic-response"]["playlist"];
+    let title = pl["name"].as_str().unwrap_or("Playlist").to_string();
+    let art_url = pl["coverArt"]
+        .as_str()
+        .map(|cid| {
+            format!(
+                "{base}/rest/getCoverArt?{auth}&id={}&size=400",
+                urlencoding::encode(cid)
+            )
+        })
+        .unwrap_or_default();
+    let entries = pl["entry"].as_array().cloned().unwrap_or_default();
+    let tracks: Vec<Track> = entries
+        .iter()
+        .filter_map(|s| map_song(cfg, salt, s))
+        .collect();
+    let subtitle = format!("{} tracks", tracks.len());
+    Ok((title, subtitle, art_url, tracks))
 }
 
 fn map_song(cfg: &ServiceConfig, salt: &str, s: &Value) -> Option<Track> {

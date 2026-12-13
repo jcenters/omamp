@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::model::{ServiceConfig, ServiceKind, Track};
+use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 use crate::services::ytm;
 
 fn http_agent() -> ureq::Agent {
@@ -68,12 +68,20 @@ pub fn fetch_library(cfg: &ServiceConfig, limit: usize) -> Result<Vec<Track>, St
 }
 
 pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Track>, String> {
+    Ok(search_rich(cfg, query, limit)?.0)
+}
+
+pub fn search_rich(
+    cfg: &ServiceConfig,
+    query: &str,
+    limit: usize,
+) -> Result<(Vec<Track>, Vec<BrowseCard>), String> {
     if cfg.token.is_empty() || query.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let count = limit.min(50);
     let url = format!(
-        "https://api.spotify.com/v1/search?type=track&limit={count}&q={}",
+        "https://api.spotify.com/v1/search?type=track,playlist&limit={count}&q={}",
         urlencoding::encode(query.trim())
     );
     let resp = http_agent()
@@ -86,7 +94,77 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
         .as_array()
         .cloned()
         .unwrap_or_default();
-    Ok(items.iter().filter_map(map_track).collect())
+    let tracks: Vec<Track> = items.iter().filter_map(map_track).collect();
+
+    let pl_items = body["playlists"]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let playlists: Vec<BrowseCard> = pl_items
+        .iter()
+        .filter_map(|p| {
+            let id = p["id"].as_str()?;
+            let title = p["name"].as_str().unwrap_or("").trim().to_string();
+            if title.is_empty() {
+                return None;
+            }
+            let owner = p["owner"]["display_name"].as_str().unwrap_or("Spotify");
+            let total = p["tracks"]["total"].as_u64().unwrap_or(0);
+            let subtitle = format!("{owner} • {total} tracks");
+            let art_url = p["images"]
+                .as_array()
+                .and_then(|imgs| imgs.first())
+                .and_then(|i| i["url"].as_str())
+                .unwrap_or("")
+                .to_string();
+            Some(BrowseCard {
+                kind: "playlist".to_string(),
+                service: "spotify".to_string(),
+                browse_id: id.to_string(),
+                title,
+                subtitle,
+                art_url,
+            })
+        })
+        .collect();
+    Ok((tracks, playlists))
+}
+
+pub fn browse_playlist(
+    cfg: &ServiceConfig,
+    playlist_id: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    if cfg.token.is_empty() {
+        return Err("Spotify is not connected".into());
+    }
+    let url = format!(
+        "https://api.spotify.com/v1/playlists/{}?fields=name,owner(display_name),images,tracks.items(track)",
+        urlencoding::encode(playlist_id)
+    );
+    let resp = http_agent()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", cfg.token))
+        .call()
+        .map_err(|e| format!("Spotify playlist fetch failed: {e}"))?;
+    let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let title = body["name"].as_str().unwrap_or("Playlist").to_string();
+    let owner = body["owner"]["display_name"].as_str().unwrap_or("Spotify");
+    let art_url = body["images"]
+        .as_array()
+        .and_then(|imgs| imgs.first())
+        .and_then(|i| i["url"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let items = body["tracks"]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let tracks: Vec<Track> = items
+        .iter()
+        .filter_map(|item| map_track(&item["track"]))
+        .collect();
+    let subtitle = format!("{owner} • {} tracks", tracks.len());
+    Ok((title, subtitle, art_url, tracks))
 }
 
 /// Resolves playable audio for a Spotify track by matching artist + title on YouTube Music

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::model::{ServiceConfig, ServiceKind, Track};
+use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 
 const CLIENT_NAME: &str = "Omamp";
 const CLIENT_VERSION: &str = "0.1.0";
@@ -222,6 +222,124 @@ fn query_items(cfg: &ServiceConfig, search_term: &str, limit: usize) -> Result<V
         .iter()
         .filter_map(|item| map_item(cfg, item))
         .collect())
+}
+
+pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<BrowseCard> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let base = cfg.server_url.trim_end_matches('/');
+    let device_id = cfg.extra["device_id"].as_str().unwrap_or("omamp");
+    let user_id = cfg.extra["user_id"].as_str().unwrap_or("");
+    let path = if user_id.is_empty() {
+        format!("{base}/Items")
+    } else {
+        format!("{base}/Users/{user_id}/Items")
+    };
+    let url = format!(
+        "{path}?IncludeItemTypes=Playlist&Recursive=true&Fields=ChildCount&SearchTerm={}&Limit={limit}",
+        urlencoding::encode(q)
+    );
+    let auth = auth_header(Some(&cfg.token), device_id);
+    let Ok(resp) = http_agent()
+        .get(&url)
+        .set("Accept", "application/json")
+        .set("Authorization", &auth)
+        .set("X-Emby-Token", &cfg.token)
+        .call()
+    else {
+        return Vec::new();
+    };
+    let Ok(body) = resp.into_json::<Value>() else {
+        return Vec::new();
+    };
+    let items = body["Items"].as_array().cloned().unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item["Id"].as_str()?;
+            let title = item["Name"].as_str().unwrap_or("").trim().to_string();
+            if title.is_empty() {
+                return None;
+            }
+            let count = item["ChildCount"].as_u64().unwrap_or(0);
+            let subtitle = if count > 0 {
+                format!("{count} tracks")
+            } else {
+                "Jellyfin playlist".to_string()
+            };
+            let art_url = if item["ImageTags"]["Primary"].is_string() {
+                format!(
+                    "{base}/Items/{id}/Images/Primary?fillWidth=400&quality=90&api_key={}",
+                    urlencoding::encode(&cfg.token)
+                )
+            } else {
+                String::new()
+            };
+            Some(BrowseCard {
+                kind: "playlist".to_string(),
+                service: "jellyfin".to_string(),
+                browse_id: id.to_string(),
+                title,
+                subtitle,
+                art_url,
+            })
+        })
+        .collect()
+}
+
+pub fn browse_playlist(
+    cfg: &ServiceConfig,
+    playlist_id: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    let base = cfg.server_url.trim_end_matches('/');
+    let device_id = cfg.extra["device_id"].as_str().unwrap_or("omamp");
+    let user_id = cfg.extra["user_id"].as_str().unwrap_or("");
+    let auth = auth_header(Some(&cfg.token), device_id);
+
+    let mut title = String::from("Playlist");
+    let mut art_url = String::new();
+    if !user_id.is_empty() {
+        if let Ok(meta_resp) = http_agent()
+            .get(&format!("{base}/Users/{user_id}/Items/{playlist_id}"))
+            .set("Accept", "application/json")
+            .set("Authorization", &auth)
+            .set("X-Emby-Token", &cfg.token)
+            .call()
+        {
+            if let Ok(meta) = meta_resp.into_json::<Value>() {
+                if let Some(name) = meta["Name"].as_str() {
+                    title = name.to_string();
+                }
+                if meta["ImageTags"]["Primary"].is_string() {
+                    art_url = format!(
+                        "{base}/Items/{playlist_id}/Images/Primary?fillWidth=400&quality=90&api_key={}",
+                        urlencoding::encode(&cfg.token)
+                    );
+                }
+            }
+        }
+    }
+
+    let mut url = format!(
+        "{base}/Playlists/{playlist_id}/Items?Fields=MediaSources,Artists,AlbumArtist,Album,ProductionYear,IndexNumber"
+    );
+    if !user_id.is_empty() {
+        url.push_str(&format!("&UserId={}", urlencoding::encode(user_id)));
+    }
+    let resp = http_agent()
+        .get(&url)
+        .set("Accept", "application/json")
+        .set("Authorization", &auth)
+        .set("X-Emby-Token", &cfg.token)
+        .call()
+        .map_err(|e| format_ureq_err("Jellyfin playlist fetch failed", e))?;
+    let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let items = body["Items"].as_array().cloned().unwrap_or_default();
+    let tracks: Vec<Track> = items.iter().filter_map(|item| map_item(cfg, item)).collect();
+    let subtitle = format!("{} tracks", tracks.len());
+    Ok((title, subtitle, art_url, tracks))
 }
 
 fn map_item(cfg: &ServiceConfig, item: &Value) -> Option<Track> {

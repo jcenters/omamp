@@ -248,3 +248,13 @@ pub struct ServiceConfig {
     pub token: String,
     pub extra: serde_json::Value,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowseCard {
+    pub kind: String,      // "artist" | "album" | "playlist"
+    pub service: String,   // "ytm" | "plex" | "jellyfin" | "spotify" | "navidrome"
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub art_url: String,
+}

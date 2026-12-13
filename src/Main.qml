@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // Right contextual panel tab: 0 Now Playing, 1 Lyrics, 2 EQ, 3 Queue
     property int drawerTab: 0
-    property int searchTab: 0 // 0: Songs, 1: Artists, 2: Albums
+    property int searchTab: 0 // 0: Songs, 1: Artists, 2: Albums, 3: Playlists
     property int artistBrowseTab: 0 // 0: Songs, 1: Albums
     property bool drawerOpen: true
     property bool drawerManualInNarrow: false
@@ -790,7 +790,7 @@ ApplicationWindow {
                                         font.pixelSize: 13
                                         clip: true
                                         text: backend.searchQuery
-                                        onTextEdited: backend.setSearchQuery(text)
+                                        onTextEdited: { win.searchTab = 0; backend.setSearchQuery(text) }
                                         onAccepted: { win.searchTab = 0; backend.runRemoteSearch(); focus = false }
                                         Keys.onEscapePressed: focus = false
                                     }
@@ -799,7 +799,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         verticalAlignment: Text.AlignVCenter
                                         visible: searchField.text.length === 0
-                                        text: qsTr("Filter or press Enter to search service")
+                                        text: qsTr("Search songs, artists, albums, playlists...")
                                         font.pixelSize: 13
                                         color: theme.colors.muted || theme.foreground
                                         elide: Text.ElideRight
@@ -1012,10 +1012,10 @@ ApplicationWindow {
                         }
                     }
 
-                    // Search scope tabs (Songs / Artists / Albums) shown only when remote search returned artists/albums
+                    // Search scope tabs (Songs / Artists / Albums / Playlists) shown when remote search returns extra buckets
                     Rectangle {
                         visible: backend.browseKind === ""
-                                 && (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0)
+                                 && (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0 || backend.searchPlaylists.length > 0)
                         Layout.fillWidth: true
                         implicitHeight: 40
                         color: theme.colors.darker_background || theme.background
@@ -1027,11 +1027,16 @@ ApplicationWindow {
                             spacing: 6
 
                             Repeater {
-                                model: [
-                                    { idx: 0, label: qsTr("Songs") + " (" + backend.tracks.length + ")" },
-                                    { idx: 1, label: qsTr("Artists") + " (" + backend.searchArtists.length + ")" },
-                                    { idx: 2, label: qsTr("Albums") + " (" + backend.searchAlbums.length + ")" }
-                                ]
+                                model: {
+                                    const tabs = [{ idx: 0, label: qsTr("Songs") + " (" + backend.tracks.length + ")" }]
+                                    if (backend.searchArtists.length > 0)
+                                        tabs.push({ idx: 1, label: qsTr("Artists") + " (" + backend.searchArtists.length + ")" })
+                                    if (backend.searchAlbums.length > 0)
+                                        tabs.push({ idx: 2, label: qsTr("Albums") + " (" + backend.searchAlbums.length + ")" })
+                                    if (backend.searchPlaylists.length > 0)
+                                        tabs.push({ idx: 3, label: qsTr("Playlists") + " (" + backend.searchPlaylists.length + ")" })
+                                    return tabs
+                                }
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool active: win.searchTab === modelData.idx
@@ -1078,8 +1083,10 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
-                        readonly property bool showingCards: (backend.browseKind === "" && (win.searchTab === 1 || win.searchTab === 2)
-                                                              && (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0))
+                        readonly property bool showingCards: (backend.browseKind === ""
+                                                              && ((win.searchTab === 1 && backend.searchArtists.length > 0)
+                                                                  || (win.searchTab === 2 && backend.searchAlbums.length > 0)
+                                                                  || (win.searchTab === 3 && backend.searchPlaylists.length > 0)))
                                                              || (backend.browseKind === "artist" && win.artistBrowseTab === 1 && backend.browseAlbums.length > 0)
 
                         ListView {
@@ -1099,6 +1106,8 @@ ApplicationWindow {
                                     return backend.searchArtists
                                 if (win.searchTab === 2)
                                     return backend.searchAlbums
+                                if (win.searchTab === 3)
+                                    return backend.searchPlaylists
                                 return []
                             }
 
@@ -1172,7 +1181,8 @@ ApplicationWindow {
                                         backend.openRemoteBrowse(modelData.kind || "album",
                                                                  modelData.browse_id || "",
                                                                  modelData.title || "",
-                                                                 modelData.art_url || "")
+                                                                 modelData.art_url || "",
+                                                                 modelData.service || "")
                                     }
                                 }
                             }
@@ -1442,14 +1452,28 @@ ApplicationWindow {
                             }
                         }
 
+                        // Calm inline state while debounced/remote search or loading runs
+                        Label {
+                            anchors.centerIn: parent
+                            visible: !parent.showingCards && trackList.count === 0 && (backend.remoteSearching || backend.busy)
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: theme.colors.dark_foreground || theme.foreground
+                            text: qsTr("Searching...")
+                        }
+
                         // Empty state (handles search misses distinctly from empty servers)
                         ColumnLayout {
                             anchors.centerIn: parent
-                            visible: !parent.showingCards && trackList.count === 0 && !backend.busy
+                            visible: !parent.showingCards && trackList.count === 0 && !backend.busy && !backend.remoteSearching
                             spacing: 12
                             width: Math.min(parent.width - 48, 380)
 
                             readonly property bool hasSearch: backend.searchQuery.trim() !== ""
+                            readonly property bool hasOtherTabResults: backend.searchArtists.length > 0
+                                                                       || backend.searchAlbums.length > 0
+                                                                       || backend.searchPlaylists.length > 0
+                            readonly property bool awaitingMoreChars: hasSearch && backend.canRemoteSearch && !backend.remoteSearchCompleted
                             readonly property var activeSvcObj: win.activeServiceObject()
                             readonly property bool activeSvcConnected: !!activeSvcObj && !!activeSvcObj.connected
 
@@ -1460,7 +1484,11 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 16
                                 font.bold: true
-                                text: parent.hasSearch
+                                text: parent.awaitingMoreChars
+                                      ? qsTr("Keep typing to search...")
+                                      : parent.hasSearch && parent.hasOtherTabResults
+                                      ? qsTr("No songs matched \"%1\"").arg(backend.searchQuery.trim())
+                                      : parent.hasSearch
                                       ? qsTr("No results for \"%1\"").arg(backend.searchQuery.trim())
                                       : backend.activePlaylistId !== ""
                                       ? qsTr("This playlist is empty")
@@ -1474,12 +1502,16 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 12
                                 color: theme.colors.dark_foreground || theme.foreground
-                                text: parent.hasSearch
-                                      ? qsTr("Try a different search term or press Enter to search the remote service.")
+                                text: parent.awaitingMoreChars
+                                      ? qsTr("Results from %1 appear automatically, or press Enter now.").arg(win.serviceLabel(backend.activeService === "all" ? "ytm" : backend.activeService))
+                                      : parent.hasSearch && parent.hasOtherTabResults
+                                      ? qsTr("Check Artists, Albums, or Playlists above.")
+                                      : parent.hasSearch
+                                      ? qsTr("Try a different search term.")
                                       : backend.activePlaylistId !== ""
                                       ? qsTr("Add tracks from any service using +P to build a mixed playlist.")
                                       : (backend.activeService === "ytm" || backend.activeService === "soundcloud")
-                                      ? qsTr("Type a song or artist in the search bar above and press Enter, or pick a playlist from the sidebar.")
+                                      ? qsTr("Search for songs, artists, albums, or playlists above, or pick a playlist from the sidebar.")
                                       : (parent.activeSvcConnected && backend.activeService !== "local")
                                       ? qsTr("Connected — no audio tracks were found on this server.")
                                       : qsTr("Connect Jellyfin, Plex, Navidrome, Spotify, YouTube Music, SoundCloud, or add a local music folder.")
@@ -1488,8 +1520,9 @@ ApplicationWindow {
                             Button {
                                 id: emptyActionBtn
                                 Layout.alignment: Qt.AlignHCenter
-                                visible: parent.hasSearch || (backend.activePlaylistId === ""
-                                         && !(parent.activeSvcConnected && backend.activeService !== "local"))
+                                visible: (parent.hasSearch && !parent.awaitingMoreChars && !parent.hasOtherTabResults)
+                                         || (!parent.hasSearch && backend.activePlaylistId === ""
+                                             && !(parent.activeSvcConnected && backend.activeService !== "local"))
                                 text: parent.hasSearch
                                       ? qsTr("Clear search")
                                       : (backend.activeService === "all" || backend.activeService === "local")
@@ -1497,6 +1530,14 @@ ApplicationWindow {
                                       : qsTr("Connect %1").arg(win.serviceLabel(backend.activeService))
                                 highlighted: true
                                 Material.roundedScale: theme.radius
+                                background: Rectangle {
+                                    implicitWidth: 140
+                                    implicitHeight: 36
+                                    radius: Math.min(6, theme.radius)
+                                    color: emptyActionBtn.down ? Qt.darker(theme.accent, 1.12)
+                                         : emptyActionBtn.hovered ? Qt.lighter(theme.accent, 1.08)
+                                         : theme.accent
+                                }
                                 onClicked: {
                                     if (parent.hasSearch) {
                                         searchField.text = ""

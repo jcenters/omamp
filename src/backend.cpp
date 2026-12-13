@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include <cmath>
 #include <thread>
@@ -75,6 +76,13 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
     m_plexPollTimer.setInterval(2000);
     connect(&m_plexPollTimer, &QTimer::timeout, this, &Backend::pollPlexPin);
 
+    // Debounced auto-search for remote cloud services.
+    m_searchDebounceTimer.setSingleShot(true);
+    m_searchDebounceTimer.setInterval(400);
+    connect(&m_searchDebounceTimer, &QTimer::timeout, this, [this] {
+        runRemoteSearchInternal(true);
+    });
+
     connect(&m_picker, &PortalFilePicker::folderChosen, this, &Backend::addLocalFolder);
     connect(&m_picker, &PortalFilePicker::failed, this, [this](const QString &err) {
         m_statusMessage = err;
@@ -90,6 +98,7 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
 Backend::~Backend() {
     m_playbackTimer.stop();
     m_plexPollTimer.stop();
+    m_searchDebounceTimer.stop();
     if (m_core && m_core->raw)
         omamp_set_ipc_callback(m_core->raw, nullptr, nullptr);
 }
@@ -149,6 +158,10 @@ void Backend::refreshFromCore() {
         const QJsonObject d = raiseRes.value(QStringLiteral("data")).toObject();
         if (d.value(QStringLiteral("raise")).toBool())
             emit raiseWindowRequested();
+        if (d.value(QStringLiteral("library_dirty")).toBool()) {
+            reloadServices();
+            reloadLibrary();
+        }
         const int vs = d.value(QStringLiteral("visualizer_style")).toInt(m_visualizerStyle);
         const bool va = d.value(QStringLiteral("visualizer_auto")).toBool(m_visualizerAutoCycle);
         if (vs != m_visualizerStyle || va != m_visualizerAutoCycle) {
@@ -303,6 +316,33 @@ void Backend::reloadServices() {
         m_localFolders = list;
     }
     emit servicesChanged();
+    emit searchStateChanged();
+}
+
+QString Backend::remoteSearchTarget() const {
+    if (m_activeService == QStringLiteral("local"))
+        return {};
+    if (m_activeService == QStringLiteral("ytm") || m_activeService == QStringLiteral("soundcloud"))
+        return m_activeService;
+
+    auto isConnected = [this](const QString &svc) {
+        for (const QVariant &v : m_services) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("service")).toString() == svc)
+                return m.value(QStringLiteral("connected")).toBool();
+        }
+        return false;
+    };
+
+    if (m_activeService != QStringLiteral("all"))
+        return isConnected(m_activeService) ? m_activeService : QString{};
+
+    for (const QString &svc : {QStringLiteral("ytm"), QStringLiteral("plex"), QStringLiteral("jellyfin"),
+                               QStringLiteral("navidrome"), QStringLiteral("spotify"), QStringLiteral("soundcloud")}) {
+        if (isConnected(svc))
+            return svc;
+    }
+    return {};
 }
 
 void Backend::reloadQueue() {
@@ -489,7 +529,20 @@ void Backend::selectService(const QString &service) {
     m_browseAlbums.clear();
     m_searchArtists.clear();
     m_searchAlbums.clear();
+    m_searchPlaylists.clear();
     m_savedSearchTracks.clear();
+    ++m_searchGeneration;
+    m_searchDebounceTimer.stop();
+    m_remoteSearchCompleted = false;
+
+    const QString trimmed = m_searchQuery.trimmed();
+    if (!trimmed.isEmpty() && trimmed.size() >= 2 && !remoteSearchTarget().isEmpty()) {
+        m_remoteSearching = true;
+        m_searchDebounceTimer.start();
+    } else {
+        m_remoteSearching = false;
+    }
+    emit searchStateChanged();
     reloadLibrary();
 }
 
@@ -502,28 +555,82 @@ void Backend::setSearchQuery(const QString &query) {
     m_browseSubtitle.clear();
     m_browseArtUrl.clear();
     m_browseAlbums.clear();
-    if (m_searchQuery.trimmed().isEmpty()) {
-        m_searchArtists.clear();
-        m_searchAlbums.clear();
-        m_savedSearchTracks.clear();
-    }
-    reloadLibrary();
-}
+    ++m_searchGeneration;
+    m_searchArtists.clear();
+    m_searchAlbums.clear();
+    m_searchPlaylists.clear();
+    m_savedSearchTracks.clear();
 
-void Backend::runRemoteSearch() {
-    if (m_searchQuery.trimmed().isEmpty()) {
-        m_searchArtists.clear();
-        m_searchAlbums.clear();
-        m_savedSearchTracks.clear();
-        m_browseKind.clear();
+    const QString trimmed = m_searchQuery.trimmed();
+    if (trimmed.isEmpty()) {
+        m_searchDebounceTimer.stop();
+        m_remoteSearching = false;
+        m_remoteSearchCompleted = false;
+        emit searchStateChanged();
         reloadLibrary();
         return;
     }
-    const QString target = m_activeService == QStringLiteral("all") ? QStringLiteral("ytm") : m_activeService;
+
+    reloadLibrary();
+    if (trimmed.size() >= 2 && !remoteSearchTarget().isEmpty()) {
+        m_remoteSearching = true;
+        m_remoteSearchCompleted = false;
+        emit searchStateChanged();
+        m_searchDebounceTimer.start();
+    } else {
+        m_searchDebounceTimer.stop();
+        m_remoteSearching = false;
+        m_remoteSearchCompleted = false;
+        emit searchStateChanged();
+    }
+}
+
+void Backend::runRemoteSearch() {
+    runRemoteSearchInternal(false);
+}
+
+void Backend::runRemoteSearchInternal(bool silentErrors) {
+    m_searchDebounceTimer.stop();
+    const QString trimmed = m_searchQuery.trimmed();
+    if (trimmed.isEmpty()) {
+        m_searchArtists.clear();
+        m_searchAlbums.clear();
+        m_searchPlaylists.clear();
+        m_savedSearchTracks.clear();
+        m_browseKind.clear();
+        m_remoteSearching = false;
+        m_remoteSearchCompleted = false;
+        emit searchStateChanged();
+        reloadLibrary();
+        return;
+    }
+
+    QString target = remoteSearchTarget();
+    if (target.isEmpty() && !silentErrors && m_activeService == QStringLiteral("all"))
+        target = QStringLiteral("ytm");
+    if (target.isEmpty()) {
+        m_remoteSearching = false;
+        m_remoteSearchCompleted = true;
+        emit searchStateChanged();
+        reloadLibrary();
+        return;
+    }
+
+    const quint64 gen = ++m_searchGeneration;
+    const QString activeSvc = m_activeService;
+    m_remoteSearching = true;
+    m_remoteSearchCompleted = false;
+    emit searchStateChanged();
+
     runAsync({{QStringLiteral("op"), QStringLiteral("remote_search")},
               {QStringLiteral("service"), target},
-              {QStringLiteral("query"), m_searchQuery}},
-             [this](const QJsonObject &res) {
+              {QStringLiteral("query"), trimmed}},
+             [this, gen, activeSvc, trimmed](const QJsonObject &res) {
+                 if (gen != m_searchGeneration)
+                     return;
+                 m_remoteSearching = false;
+                 m_remoteSearchCompleted = true;
+                 emit searchStateChanged();
                  if (res.value(QStringLiteral("ok")).toBool()) {
                      const QJsonObject data = res.value(QStringLiteral("data")).toObject();
                      m_activePlaylistId.clear();
@@ -532,14 +639,44 @@ void Backend::runRemoteSearch() {
                      m_browseSubtitle.clear();
                      m_browseArtUrl.clear();
                      m_browseAlbums.clear();
-                     m_tracks = data.value(QStringLiteral("tracks")).toArray().toVariantList();
+
+                     QVariantList remoteTracks = data.value(QStringLiteral("tracks")).toArray().toVariantList();
+                     if (activeSvc == QStringLiteral("all")) {
+                         const QJsonObject localRes = runSync({{QStringLiteral("op"), QStringLiteral("query_tracks")},
+                                                               {QStringLiteral("search"), trimmed}});
+                         QVariantList combined;
+                         QSet<QString> seen;
+                         if (localRes.value(QStringLiteral("ok")).toBool()) {
+                             const QVariantList localList =
+                                 localRes.value(QStringLiteral("data")).toObject().value(QStringLiteral("tracks")).toArray().toVariantList();
+                             for (const QVariant &v : localList) {
+                                 const QString id = v.toMap().value(QStringLiteral("id")).toString();
+                                 if (!id.isEmpty())
+                                     seen.insert(id);
+                                 combined.append(v);
+                             }
+                         }
+                         for (const QVariant &v : remoteTracks) {
+                             const QString id = v.toMap().value(QStringLiteral("id")).toString();
+                             if (id.isEmpty() || !seen.contains(id)) {
+                                 if (!id.isEmpty())
+                                     seen.insert(id);
+                                 combined.append(v);
+                             }
+                         }
+                         m_tracks = combined;
+                     } else {
+                         m_tracks = remoteTracks;
+                     }
+
                      m_savedSearchTracks = m_tracks;
                      m_searchArtists = data.value(QStringLiteral("artists")).toArray().toVariantList();
                      m_searchAlbums = data.value(QStringLiteral("albums")).toArray().toVariantList();
+                     m_searchPlaylists = data.value(QStringLiteral("playlists")).toArray().toVariantList();
                      emit libraryChanged();
                      // Proactively prefetch top 2 YouTube Music search results so playing them is instant.
                      int prefetched = 0;
-                     for (const QVariant &v : m_tracks) {
+                     for (const QVariant &v : remoteTracks) {
                          const QVariantMap m = v.toMap();
                          if (m.value(QStringLiteral("service")).toString() == QStringLiteral("ytm")) {
                              prefetchTrack(m);
@@ -548,11 +685,13 @@ void Backend::runRemoteSearch() {
                          }
                      }
                  }
-             });
+             },
+             !silentErrors);
 }
 
 void Backend::openRemoteBrowse(const QString &kind, const QString &browseId,
-                               const QString &title, const QString &artUrl) {
+                               const QString &title, const QString &artUrl,
+                               const QString &service) {
     if (browseId.trimmed().isEmpty())
         return;
     m_browseKind = kind;
@@ -563,7 +702,12 @@ void Backend::openRemoteBrowse(const QString &kind, const QString &browseId,
     m_tracks.clear();
     emit libraryChanged();
 
-    const QString target = m_activeService == QStringLiteral("all") ? QStringLiteral("ytm") : m_activeService;
+    QString target = service.trimmed();
+    if (target.isEmpty()) {
+        target = remoteSearchTarget();
+        if (target.isEmpty())
+            target = QStringLiteral("ytm");
+    }
     runAsync({{QStringLiteral("op"), QStringLiteral("browse_remote")},
               {QStringLiteral("service"), target},
               {QStringLiteral("kind"), kind},
@@ -662,7 +806,13 @@ void Backend::openPlaylist(const QString &id) {
     m_browseAlbums.clear();
     m_searchArtists.clear();
     m_searchAlbums.clear();
+    m_searchPlaylists.clear();
     m_savedSearchTracks.clear();
+    ++m_searchGeneration;
+    m_searchDebounceTimer.stop();
+    m_remoteSearching = false;
+    m_remoteSearchCompleted = false;
+    emit searchStateChanged();
     // Check if this is a remote playlist with no cached tracks yet; if so, fetch off the GUI thread.
     bool needsRemoteFetch = false;
     for (const QVariant &v : m_playlists) {

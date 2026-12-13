@@ -13,6 +13,11 @@ pub fn socket_path() -> PathBuf {
     dir.join("omamp.sock")
 }
 
+/// Returns `true` when another process is actively listening on `path`.
+pub fn is_server_alive(path: &std::path::Path) -> bool {
+    UnixStream::connect(path).is_ok()
+}
+
 pub struct IpcServer {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -24,6 +29,12 @@ impl IpcServer {
         F: Fn(&str) -> String + Send + Sync + 'static,
     {
         if path.exists() {
+            if is_server_alive(&path) {
+                return Err(format!(
+                    "Another omamp instance is already listening on {}",
+                    path.display()
+                ));
+            }
             let _ = fs::remove_file(&path);
         }
         let listener =
@@ -102,4 +113,38 @@ pub fn send_command(command_json: &str) -> Result<String, String> {
         .read_line(&mut reply)
         .map_err(|e| format!("ipc read: {e}"))?;
     Ok(reply.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn refuses_to_hijack_live_socket() {
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("omamp.sock");
+
+        let server1 = IpcServer::start(sock.clone(), |req| format!("first:{req}")).unwrap();
+        assert!(is_server_alive(&sock));
+
+        let second = IpcServer::start(sock.clone(), |req| format!("second:{req}"));
+        assert!(second.is_err());
+
+        // First server must still own the socket and respond cleanly.
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        stream.write_all(b"ping\n").unwrap();
+        stream.flush().unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert_eq!(reply.trim(), "first:ping");
+
+        drop(server1);
+        assert!(!is_server_alive(&sock));
+
+        // After clean drop, a new server can bind the same socket path.
+        let server2 = IpcServer::start(sock.clone(), |req| format!("recovered:{req}")).unwrap();
+        assert!(is_server_alive(&sock));
+        drop(server2);
+    }
 }

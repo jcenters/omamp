@@ -47,6 +47,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList searchArtists READ searchArtists NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList searchAlbums READ searchAlbums NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList searchPlaylists READ searchPlaylists NOTIFY libraryChanged)
+    Q_PROPERTY(bool remoteSearching READ remoteSearching NOTIFY searchStateChanged)
+    Q_PROPERTY(bool remoteSearchCompleted READ remoteSearchCompleted NOTIFY searchStateChanged)
+    Q_PROPERTY(bool canRemoteSearch READ canRemoteSearch NOTIFY searchStateChanged)
     Q_PROPERTY(QString browseKind READ browseKind NOTIFY libraryChanged)
     Q_PROPERTY(QString browseTitle READ browseTitle NOTIFY libraryChanged)
     Q_PROPERTY(QString browseSubtitle READ browseSubtitle NOTIFY libraryChanged)
@@ -110,6 +114,10 @@ public:
     QVariantList tracks() const { return m_tracks; }
     QVariantList searchArtists() const { return m_searchArtists; }
     QVariantList searchAlbums() const { return m_searchAlbums; }
+    QVariantList searchPlaylists() const { return m_searchPlaylists; }
+    bool remoteSearching() const { return m_remoteSearching; }
+    bool remoteSearchCompleted() const { return m_remoteSearchCompleted; }
+    bool canRemoteSearch() const { return !remoteSearchTarget().isEmpty(); }
     QString browseKind() const { return m_browseKind; }
     QString browseTitle() const { return m_browseTitle; }
     QString browseSubtitle() const { return m_browseSubtitle; }
@@ -166,7 +174,8 @@ public:
     Q_INVOKABLE void setSearchQuery(const QString &query);
     Q_INVOKABLE void runRemoteSearch();
     Q_INVOKABLE void openRemoteBrowse(const QString &kind, const QString &browseId,
-                                      const QString &title = {}, const QString &artUrl = {});
+                                      const QString &title = {}, const QString &artUrl = {},
+                                      const QString &service = {});
     Q_INVOKABLE void backToSearchResults();
 
     // Mixed playlists
@@ -217,6 +226,7 @@ signals:
     void serviceConnected(const QString &service);
     void serviceConnectFailed(const QString &service, const QString &error);
     void libraryChanged();
+    void searchStateChanged();
     void queueChanged();
     void playlistsChanged();
     void servicesChanged();
@@ -240,6 +250,8 @@ private:
     void reloadPlaylists();
     void reloadServices();
     void reloadQueue();
+    QString remoteSearchTarget() const;
+    void runRemoteSearchInternal(bool silentErrors);
     void updateActiveLyricsLine();
     void pushEq();
     void setBusy(int delta);
@@ -249,6 +261,7 @@ private:
     PortalFilePicker m_picker;
     QTimer m_playbackTimer;
     QTimer m_plexPollTimer;
+    QTimer m_searchDebounceTimer;
 
     bool m_playing = false;
     QString m_trackId;
@@ -281,6 +294,10 @@ private:
     QVariantList m_savedSearchTracks;
     QVariantList m_searchArtists;
     QVariantList m_searchAlbums;
+    QVariantList m_searchPlaylists;
+    quint64 m_searchGeneration = 0;
+    bool m_remoteSearching = false;
+    bool m_remoteSearchCompleted = false;
     QString m_browseKind;
     QString m_browseTitle;
     QString m_browseSubtitle;

@@ -9,13 +9,18 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequence>
+#include <QLockFile>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
+#include <memory>
 
 #include "backend.h"
 #include "dotmatrixdisplay.h"
@@ -77,6 +82,27 @@ int runCli(int argc, char *argv[]) {
     return ok ? 0 : 1;
 }
 
+QJsonObject sendIpcJson(const QJsonObject &req) {
+    const QByteArray payload = QJsonDocument(req).toJson(QJsonDocument::Compact);
+    char *raw = omamp_ipc_call(payload.constData());
+    if (!raw)
+        return {};
+    const QByteArray bytes(raw);
+    omamp_string_free(raw);
+    return QJsonDocument::fromJson(bytes).object();
+}
+
+bool tryHandOffToExistingInstance(const QStringList &paths) {
+    const QJsonObject raised = sendIpcJson({{QStringLiteral("op"), QStringLiteral("raise")}});
+    if (!raised.value(QStringLiteral("ok")).toBool())
+        return false;
+    for (const QString &p : paths) {
+        sendIpcJson({{QStringLiteral("op"), QStringLiteral("add_local_folder")},
+                     {QStringLiteral("path"), p}});
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -115,18 +141,50 @@ int main(int argc, char *argv[]) {
     Translator translator;
     app.installTranslator(&translator);
 
-    Theme theme;
-    QObject::connect(&theme, &Theme::changed, &app, refreshWindowIcon);
     const bool lookMode = !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
-    Backend backend({}, !lookMode, !lookMode);
-    MprisService mpris(&backend);
-
-    // Optional path passed on command line: index/play immediately.
+    QStringList initialPaths;
     for (int i = 1; i < argc; ++i) {
         const QString p = QString::fromLocal8Bit(argv[i]);
         if (p != QStringLiteral("open") && QFileInfo::exists(p))
-            backend.addLocalFolder(QFileInfo(p).absoluteFilePath());
+            initialPaths << QFileInfo(p).absoluteFilePath();
     }
+
+    std::unique_ptr<QLockFile> lockFile;
+    if (!lookMode) {
+        if (tryHandOffToExistingInstance(initialPaths))
+            return 0;
+
+        QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtimeDir.isEmpty())
+            runtimeDir = QDir::tempPath();
+        lockFile = std::make_unique<QLockFile>(runtimeDir + QStringLiteral("/omamp.lock"));
+        lockFile->setStaleLockTime(0);
+
+        if (!lockFile->tryLock(500)) {
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                QThread::msleep(150);
+                if (tryHandOffToExistingInstance(initialPaths))
+                    return 0;
+            }
+            if (lockFile->removeStaleLockFile() && lockFile->tryLock(100)) {
+                // Recovered stale lock file after crash.
+            } else {
+                std::fprintf(stderr, "Omamp is already running\n");
+                return 0;
+            }
+        }
+    }
+
+    Theme theme;
+    QObject::connect(&theme, &Theme::changed, &app, refreshWindowIcon);
+    Backend backend({}, !lookMode, !lookMode);
+    std::unique_ptr<MprisService> mpris;
+    if (!lookMode)
+        mpris = std::make_unique<MprisService>(&backend);
+
+    // Optional path passed on command line: index/play immediately.
+    for (const QString &p : initialPaths)
+        backend.addLocalFolder(p);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -143,10 +201,17 @@ int main(int argc, char *argv[]) {
             window->raise();
             window->requestActivate();
         }
+        if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")) {
+            QProcess::startDetached(QStringLiteral("hyprctl"),
+                                    {QStringLiteral("dispatch"), QStringLiteral("focuswindow"),
+                                     QStringLiteral("class:^(omamp)$")});
+        }
     };
     QObject::connect(&backend, &Backend::raiseWindowRequested, &app, raiseWindow);
-    QObject::connect(&mpris, &MprisService::raiseRequested, &app, raiseWindow);
-    QObject::connect(&mpris, &MprisService::quitRequested, &app, &QCoreApplication::quit);
+    if (mpris) {
+        QObject::connect(mpris.get(), &MprisService::raiseRequested, &app, raiseWindow);
+        QObject::connect(mpris.get(), &MprisService::quitRequested, &app, &QCoreApplication::quit);
+    }
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display.

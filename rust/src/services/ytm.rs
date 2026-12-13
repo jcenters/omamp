@@ -10,7 +10,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
-use crate::model::{ServiceConfig, ServiceKind, Track};
+use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 
 const YTM_ORIGIN: &str = "https://music.youtube.com";
 const YTM_UA: &str =
@@ -40,9 +40,30 @@ fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
 
 struct WarmResolver {
     spec: String,
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for WarmResolver {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn shutdown_workers() {
+    if let Ok(mut guard) = warm_resolver().lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = prefetch_resolver().lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = cookie_cache().lock() {
+        if let Some(entry) = guard.take() {
+            let _ = fs::remove_file(&entry.cookie_file);
+        }
+    }
 }
 
 fn warm_resolver() -> &'static Mutex<Option<WarmResolver>> {
@@ -441,23 +462,15 @@ pub fn search(cfg: Option<&ServiceConfig>, query: &str, limit: usize) -> Result<
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct YtmBrowseCard {
-    pub kind: String, // "artist" | "album"
-    pub browse_id: String,
-    pub title: String,
-    pub subtitle: String,
-    pub art_url: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
 pub struct YtmRichSearch {
     pub tracks: Vec<Track>,
-    pub artists: Vec<YtmBrowseCard>,
-    pub albums: Vec<YtmBrowseCard>,
+    pub artists: Vec<BrowseCard>,
+    pub albums: Vec<BrowseCard>,
+    pub playlists: Vec<BrowseCard>,
 }
 
-/// Runs Songs (paginated to ~40 tracks), Artists, and Albums searches in parallel against
-/// YouTube Music's Innertube `WEB_REMIX` API.
+/// Runs Songs (paginated to ~40 tracks), Artists, Albums, and Featured/Community Playlists
+/// searches in parallel against YouTube Music's Innertube `WEB_REMIX` API.
 pub fn search_rich(cfg: Option<&ServiceConfig>, query: &str) -> Result<YtmRichSearch, String> {
     let q = query.trim();
     if q.is_empty() {
@@ -465,6 +478,7 @@ pub fn search_rich(cfg: Option<&ServiceConfig>, query: &str) -> Result<YtmRichSe
             tracks: Vec::new(),
             artists: Vec::new(),
             albums: Vec::new(),
+            playlists: Vec::new(),
         });
     }
     let cookies = cfg.and_then(load_cookies_for_cfg);
@@ -474,14 +488,31 @@ pub fn search_rich(cfg: Option<&ServiceConfig>, query: &str) -> Result<YtmRichSe
         let h_songs = s.spawn(|| search_songs_paginated(c_ref, q, 40));
         let h_artists = s.spawn(|| search_cards(c_ref, q, "artist", "EgWKAQIgAWoKEAMQBBAJEAoQBQ==", 12));
         let h_albums = s.spawn(|| search_cards(c_ref, q, "album", "EgWKAQIYAWoKEAMQBBAJEAoQBQ==", 20));
+        let h_featured = s.spawn(|| search_cards(c_ref, q, "playlist", "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=", 8));
+        let h_community = s.spawn(|| search_cards(c_ref, q, "playlist", "EgeKAQQoAEABagoQAxAEEAkQChAF", 20));
 
         let tracks = h_songs.join().unwrap_or_else(|_| Ok(Vec::new()))?;
         let artists = h_artists.join().unwrap_or_default();
         let albums = h_albums.join().unwrap_or_default();
+        let featured = h_featured.join().unwrap_or_default();
+        let community = h_community.join().unwrap_or_default();
+
+        let mut playlists = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for card in featured.into_iter().chain(community.into_iter()) {
+            if playlists.len() >= 24 {
+                break;
+            }
+            if seen.insert(card.browse_id.clone()) {
+                playlists.push(card);
+            }
+        }
+
         Ok(YtmRichSearch {
             tracks,
             artists,
             albums,
+            playlists,
         })
     })
 }
@@ -529,7 +560,7 @@ fn search_cards(
     kind: &str,
     params: &str,
     limit: usize,
-) -> Vec<YtmBrowseCard> {
+) -> Vec<BrowseCard> {
     let body = json!({
         "context": web_remix_context(),
         "query": query,
@@ -575,8 +606,9 @@ fn search_cards(
             .unwrap_or("");
         let art_url = upgrade_art_resolution(raw_art);
 
-        out.push(YtmBrowseCard {
+        out.push(BrowseCard {
             kind: kind.to_string(),
+            service: "ytm".to_string(),
             browse_id: browse_id.to_string(),
             title,
             subtitle,
@@ -619,11 +651,69 @@ pub fn browse_album(
     Ok((album_title, album_subtitle, album_art, tracks))
 }
 
+/// Browses a public or featured YouTube Music Playlist (`VL...` / `PL...` / `RDCLAK...`),
+/// returning `(title, subtitle, art_url, tracks)`.
+pub fn browse_playlist(
+    cfg: Option<&ServiceConfig>,
+    browse_id: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    let trimmed = browse_id.trim();
+    let normalized_id = if !trimmed.starts_with("VL")
+        && (trimmed.starts_with("PL") || trimmed.starts_with("RDCLAK") || trimmed.starts_with("OLAK") || trimmed.starts_with("UU"))
+    {
+        format!("VL{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+
+    let cookies = cfg.and_then(load_cookies_for_cfg);
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": normalized_id
+    });
+    let data = innertube_post("browse", body, cookies.as_ref())?;
+    let (title, mut subtitle, art_url) = extract_header_meta(&data);
+    let mut tracks = extract_tracks(&data, 200);
+
+    if tracks.len() < 150 {
+        if let Some(tok) = find_continuation_token(&data) {
+            let cont_body = json!({
+                "context": web_remix_context(),
+                "continuation": tok
+            });
+            if let Ok(page2) = innertube_post("browse", cont_body, cookies.as_ref()) {
+                let mut seen: std::collections::HashSet<String> =
+                    tracks.iter().map(|t| t.service_track_id.clone()).collect();
+                for t in extract_tracks(&page2, 200) {
+                    if tracks.len() >= 200 {
+                        break;
+                    }
+                    if seen.insert(t.service_track_id.clone()) {
+                        tracks.push(t);
+                    }
+                }
+            }
+        }
+    }
+
+    for (idx, t) in tracks.iter_mut().enumerate() {
+        t.track_number = Some((idx + 1) as u32);
+        if t.art_url.is_empty() && !art_url.is_empty() {
+            t.art_url = art_url.clone();
+        }
+    }
+    if subtitle.is_empty() {
+        subtitle = format!("{} tracks", tracks.len());
+    }
+
+    Ok((title, subtitle, art_url, tracks))
+}
+
 /// Browses a specific YouTube Music Artist (`UC...`), returning `(name, art_url, tracks, albums)`.
 pub fn browse_artist(
     cfg: Option<&ServiceConfig>,
     browse_id: &str,
-) -> Result<(String, String, Vec<Track>, Vec<YtmBrowseCard>), String> {
+) -> Result<(String, String, Vec<Track>, Vec<BrowseCard>), String> {
     let cookies = cfg.and_then(load_cookies_for_cfg);
     let body = json!({
         "context": web_remix_context(),
@@ -771,7 +861,7 @@ fn ensure_worker(
         let stdout = BufReader::new(child.stdout.take().ok_or("resolver stdout")?);
         *guard = Some(WarmResolver {
             spec: spec.to_string(),
-            _child: child,
+            child,
             stdin,
             stdout,
         });
@@ -946,7 +1036,7 @@ fn find_artist_songs_browse_id(val: &Value) -> Option<String> {
     }
 }
 
-fn collect_album_cards(val: &Value, out: &mut Vec<YtmBrowseCard>) {
+fn collect_album_cards(val: &Value, out: &mut Vec<BrowseCard>) {
     match val {
         Value::Object(map) => {
             if let Some(r) = map.get("musicTwoRowItemRenderer") {
@@ -963,8 +1053,9 @@ fn collect_album_cards(val: &Value, out: &mut Vec<YtmBrowseCard>) {
                             .and_then(|arr| arr.last())
                             .and_then(|t| t["url"].as_str())
                             .unwrap_or("");
-                        out.push(YtmBrowseCard {
+                        out.push(BrowseCard {
                             kind: "album".to_string(),
+                            service: "ytm".to_string(),
                             browse_id: browse_id.to_string(),
                             title,
                             subtitle,
@@ -1001,6 +1092,14 @@ fn extract_header_meta(root: &Value) -> (String, String, String) {
                         let mut sub = join_runs(&h["straplineTextOne"]["runs"]);
                         if sub.is_empty() {
                             sub = join_runs(&h["subtitle"]["runs"]);
+                        }
+                        let second_sub = join_runs(&h["secondSubtitle"]["runs"]);
+                        if !second_sub.is_empty() {
+                            if sub.is_empty() {
+                                sub = second_sub;
+                            } else {
+                                sub = format!("{sub} • {second_sub}");
+                            }
                         }
                         let raw_art = h["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]
                             ["thumbnails"]

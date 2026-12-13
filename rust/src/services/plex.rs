@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::model::{ServiceConfig, ServiceKind, Track};
+use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 
 const PRODUCT: &str = "Omamp";
 const VERSION: &str = "0.1.0";
@@ -312,6 +312,86 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
         .cloned()
         .unwrap_or_default();
     Ok(items.iter().filter_map(|m| map_track(cfg, m)).collect())
+}
+
+pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<BrowseCard> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let base = cfg.server_url.trim_end_matches('/');
+    let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
+    let url = format!("{base}/playlists/all?playlistType=audio");
+    let Ok(resp) = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id).call() else {
+        return Vec::new();
+    };
+    let Ok(body) = resp.into_json::<Value>() else {
+        return Vec::new();
+    };
+    let items = body["MediaContainer"]["Metadata"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let tok = urlencoding::encode(&cfg.token);
+
+    let mut out = Vec::new();
+    for m in items {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(rating_key) = m["ratingKey"].as_str() else {
+            continue;
+        };
+        let title = m["title"].as_str().unwrap_or("").trim().to_string();
+        if title.is_empty() || !title.to_ascii_lowercase().contains(&q) {
+            continue;
+        }
+        let count = m["leafCount"].as_u64().unwrap_or(0);
+        let subtitle = if count == 1 {
+            "1 track".to_string()
+        } else {
+            format!("{count} tracks")
+        };
+        let art_url = m["composite"]
+            .as_str()
+            .or_else(|| m["thumb"].as_str())
+            .map(|t| format!("{base}{t}?X-Plex-Token={tok}"))
+            .unwrap_or_default();
+        out.push(BrowseCard {
+            kind: "playlist".to_string(),
+            service: "plex".to_string(),
+            browse_id: rating_key.to_string(),
+            title,
+            subtitle,
+            art_url,
+        });
+    }
+    out
+}
+
+pub fn browse_playlist(
+    cfg: &ServiceConfig,
+    rating_key: &str,
+) -> Result<(String, String, String, Vec<Track>), String> {
+    let base = cfg.server_url.trim_end_matches('/');
+    let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
+    let url = format!("{base}/playlists/{rating_key}/items");
+    let resp = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id)
+        .call()
+        .map_err(|e| format_ureq_err("Plex playlist fetch failed", e))?;
+    let body: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let mc = &body["MediaContainer"];
+    let title = mc["title"].as_str().unwrap_or("Playlist").to_string();
+    let tok = urlencoding::encode(&cfg.token);
+    let art_url = mc["composite"]
+        .as_str()
+        .or_else(|| mc["thumb"].as_str())
+        .map(|t| format!("{base}{t}?X-Plex-Token={tok}"))
+        .unwrap_or_default();
+    let items = mc["Metadata"].as_array().cloned().unwrap_or_default();
+    let tracks: Vec<Track> = items.iter().filter_map(|m| map_track(cfg, m)).collect();
+    let subtitle = format!("{} tracks", tracks.len());
+    Ok((title, subtitle, art_url, tracks))
 }
 
 fn map_track(cfg: &ServiceConfig, m: &Value) -> Option<Track> {

@@ -44,6 +44,7 @@ struct EngineState {
     status_message: String,
     active_source_url: Option<String>,
     raise_requested: bool,
+    library_dirty: bool,
     visualizer_style: i32,
     visualizer_auto: bool,
 }
@@ -53,6 +54,15 @@ pub struct OmampCore {
     audio: Arc<AudioEngine>,
     ipc_notify: Arc<Mutex<Option<CallbackSlot>>>,
     _ipc: Option<IpcServer>,
+    enable_audio: bool,
+}
+
+impl Drop for OmampCore {
+    fn drop(&mut self) {
+        if self.enable_audio {
+            services::ytm::shutdown_workers();
+        }
+    }
 }
 
 impl OmampCore {
@@ -87,6 +97,7 @@ impl OmampCore {
             status_message: String::new(),
             active_source_url: None,
             raise_requested: false,
+            library_dirty: false,
             visualizer_style: 0,
             visualizer_auto: false,
         }));
@@ -114,6 +125,7 @@ impl OmampCore {
             audio,
             ipc_notify,
             _ipc: ipc_server,
+            enable_audio,
         })
     }
 
@@ -289,8 +301,11 @@ fn dispatch_op(
             let mut st = state.lock().unwrap();
             let raised = st.raise_requested;
             st.raise_requested = false;
+            let library_dirty = st.library_dirty;
+            st.library_dirty = false;
             Ok(json!({
                 "raise": raised,
+                "library_dirty": library_dirty,
                 "visualizer_style": st.visualizer_style,
                 "visualizer_auto": st.visualizer_auto,
             }))
@@ -556,6 +571,7 @@ fn dispatch_op(
             {
                 let mut st = state.lock().unwrap();
                 st.db.upsert_tracks(&scanned)?;
+                st.library_dirty = true;
                 st.status_message = format!("Indexed {count} local tracks");
             }
             Ok(json!({ "indexed": count }))
@@ -726,7 +742,7 @@ fn dispatch_op(
             let service = ServiceKind::from_str_loose(svc_name)
                 .ok_or_else(|| format!("Unknown service: {svc_name}"))?;
             if query.is_empty() {
-                return Ok(json!({ "tracks": [], "artists": [], "albums": [] }));
+                return Ok(json!({ "tracks": [], "artists": [], "albums": [], "playlists": [] }));
             }
             let cfg = state.lock().unwrap().db.load_service_config(service);
             if service == ServiceKind::YouTubeMusic {
@@ -735,30 +751,55 @@ fn dispatch_op(
                     "tracks": rich.tracks,
                     "artists": rich.artists,
                     "albums": rich.albums,
+                    "playlists": rich.playlists,
                 }));
             }
-            let tracks = match service {
-                ServiceKind::Local => state.lock().unwrap().db.query_tracks(Some(ServiceKind::Local), query),
+            let (tracks, playlists) = match service {
+                ServiceKind::Local => (
+                    state.lock().unwrap().db.query_tracks(Some(ServiceKind::Local), query),
+                    Vec::new(),
+                ),
                 ServiceKind::Jellyfin => {
                     let c = cfg.ok_or("Jellyfin is not connected")?;
-                    services::jellyfin::search(&c, query, 50)?
+                    std::thread::scope(|s| {
+                        let h_tracks = s.spawn(|| services::jellyfin::search(&c, query, 50));
+                        let h_playlists = s.spawn(|| services::jellyfin::search_playlists(&c, query, 20));
+                        let tracks = h_tracks.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+                        let playlists = h_playlists.join().unwrap_or_default();
+                        Ok::<_, String>((tracks, playlists))
+                    })?
                 }
                 ServiceKind::Plex => {
                     let c = cfg.ok_or("Plex is not connected")?;
-                    services::plex::search(&c, query, 50)?
+                    std::thread::scope(|s| {
+                        let h_tracks = s.spawn(|| services::plex::search(&c, query, 50));
+                        let h_playlists = s.spawn(|| services::plex::search_playlists(&c, query, 20));
+                        let tracks = h_tracks.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+                        let playlists = h_playlists.join().unwrap_or_default();
+                        Ok::<_, String>((tracks, playlists))
+                    })?
                 }
                 ServiceKind::Navidrome => {
                     let c = cfg.ok_or("Navidrome is not connected")?;
-                    services::navidrome::search(&c, query, 50)?
+                    std::thread::scope(|s| {
+                        let h_tracks = s.spawn(|| services::navidrome::search(&c, query, 50));
+                        let h_playlists = s.spawn(|| services::navidrome::search_playlists(&c, query, 20));
+                        let tracks = h_tracks.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+                        let playlists = h_playlists.join().unwrap_or_default();
+                        Ok::<_, String>((tracks, playlists))
+                    })?
                 }
                 ServiceKind::Spotify => {
                     let c = cfg.ok_or("Spotify is not connected")?;
-                    services::spotify::search(&c, query, 30)?
+                    services::spotify::search_rich(&c, query, 30)?
                 }
-                ServiceKind::YouTubeMusic => Vec::new(),
-                ServiceKind::SoundCloud => services::soundcloud::search(cfg.as_ref(), query, 25)?,
+                ServiceKind::YouTubeMusic => (Vec::new(), Vec::new()),
+                ServiceKind::SoundCloud => (
+                    services::soundcloud::search(cfg.as_ref(), query, 25)?,
+                    Vec::new(),
+                ),
             };
-            Ok(json!({ "tracks": tracks, "artists": [], "albums": [] }))
+            Ok(json!({ "tracks": tracks, "artists": [], "albums": [], "playlists": playlists }))
         }
         "browse_remote" => {
             let svc_name = req["service"].as_str().unwrap_or("ytm");
@@ -780,6 +821,35 @@ fn dispatch_op(
                         "art_url": art_url,
                         "tracks": tracks,
                         "albums": albums,
+                    }))
+                }
+                "playlist" => {
+                    let (title, subtitle, art_url, tracks) = match service {
+                        ServiceKind::Plex => {
+                            let c = cfg.ok_or("Plex is not connected")?;
+                            services::plex::browse_playlist(&c, browse_id)?
+                        }
+                        ServiceKind::Jellyfin => {
+                            let c = cfg.ok_or("Jellyfin is not connected")?;
+                            services::jellyfin::browse_playlist(&c, browse_id)?
+                        }
+                        ServiceKind::Spotify => {
+                            let c = cfg.ok_or("Spotify is not connected")?;
+                            services::spotify::browse_playlist(&c, browse_id)?
+                        }
+                        ServiceKind::Navidrome => {
+                            let c = cfg.ok_or("Navidrome is not connected")?;
+                            services::navidrome::browse_playlist(&c, browse_id)?
+                        }
+                        _ => services::ytm::browse_playlist(cfg.as_ref(), browse_id)?,
+                    };
+                    Ok(json!({
+                        "kind": "playlist",
+                        "title": title,
+                        "subtitle": subtitle,
+                        "art_url": art_url,
+                        "tracks": tracks,
+                        "albums": [],
                     }))
                 }
                 _ => {
