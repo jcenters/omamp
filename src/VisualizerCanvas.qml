@@ -8,9 +8,9 @@ Item {
     id: root
     implicitHeight: 120
 
-    property var spectrum: backend.spectrum
-    property double levelLeft: backend.levelLeft
-    property double levelRight: backend.levelRight
+    property var spectrum: (!paused && visible && backend.playing) ? backend.spectrum : []
+    property double levelLeft: (!paused && visible && backend.playing) ? backend.levelLeft : 0
+    property double levelRight: (!paused && visible && backend.playing) ? backend.levelRight : 0
     property int styleIndex: 0
     property bool paused: false
     signal styleClicked()

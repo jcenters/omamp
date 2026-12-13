@@ -398,11 +398,14 @@ impl AudioEngine {
                     if generation.load(Ordering::SeqCst) != gen {
                         return;
                     }
-                    let len = shared.lock().unwrap().ring.len();
+                    let (len, playing) = {
+                        let st = shared.lock().unwrap();
+                        (st.ring.len(), st.playing)
+                    };
                     if len + 2048 < RING_CAP_SAMPLES {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(12));
+                    thread::sleep(Duration::from_millis(if playing { 40 } else { 100 }));
                 }
 
                 match stdout.read(&mut buf) {

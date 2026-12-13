@@ -12,16 +12,17 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr float kMaxRenderPitch = 7.0f;
 
 inline int clamp255(int v) {
     return v < 0 ? 0 : (v > 255 ? 255 : v);
 }
 
-inline uint32_t packRgb32(int r, int g, int b) {
+inline uint32_t packRgba32(int r, int g, int b) {
     return 0xFF000000u
-         | (static_cast<uint32_t>(clamp255(r)) << 16)
+         | (static_cast<uint32_t>(clamp255(b)) << 16)
          | (static_cast<uint32_t>(clamp255(g)) << 8)
-         | static_cast<uint32_t>(clamp255(b));
+         | static_cast<uint32_t>(clamp255(r));
 }
 
 inline float smoothstep(float edge0, float edge1, float x) {
@@ -208,11 +209,23 @@ DotMatrixDisplay::DotMatrixDisplay(QQuickItem *parent) : QQuickItem(parent) {
     rebuildPalette();
     seedVisualizers();
 
-    m_timer.setInterval(16);
+    m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, [this] {
-        const qint64 ns = m_clock.isValid() ? m_clock.restart() : 16'000'000;
-        const float dt = std::clamp(static_cast<float>(ns) * 1e-9f, 0.004f, 0.05f);
+        // Gate on compositor consumption so occluded/off-workspace windows do 0 work.
+        if (m_framePending.load(std::memory_order_acquire)) {
+            if (++m_missedFrames >= 3 && m_timer.interval() != 250)
+                m_timer.setInterval(250);
+            return;
+        }
+        if (m_missedFrames > 0 || m_timer.interval() != 33) {
+            m_missedFrames = 0;
+            m_timer.setInterval(33);
+        }
+        const qint64 ns = m_clock.isValid() ? m_clock.restart() : 33'000'000;
+        const float dt = std::clamp(static_cast<float>(ns) * 1e-9f, 0.004f, 0.08f);
         stepSimulation(dt);
+        m_frameDirty = true;
+        m_framePending.store(true, std::memory_order_release);
         update();
     });
 }
@@ -238,6 +251,7 @@ void DotMatrixDisplay::setActive(bool v) {
     updateTimerState();
     if (m_active && m_cols > 0 && m_rows > 0) {
         stepSimulation(0.016f);
+        m_frameDirty = true;
         update();
     }
 }
@@ -250,6 +264,7 @@ void DotMatrixDisplay::setCompact(bool v) {
     rebuildGridDimensions();
     if (m_cols > 0 && m_rows > 0) {
         stepSimulation(0.016f);
+        m_frameDirty = true;
         update();
     }
 }
@@ -266,6 +281,7 @@ void DotMatrixDisplay::setStyleIndex(int v) {
     emit styleIndexChanged();
     if (m_cols > 0 && m_rows > 0) {
         stepSimulation(0.016f);
+        m_frameDirty = true;
         update();
     }
 }
@@ -275,6 +291,12 @@ void DotMatrixDisplay::setPlaying(bool v) {
         return;
     m_playing = v;
     emit playingChanged();
+    updateTimerState();
+    if (!m_playing && m_active && isVisible() && m_cols > 0 && m_rows > 0) {
+        stepSimulation(0.016f);
+        m_frameDirty = true;
+        update();
+    }
 }
 
 void DotMatrixDisplay::setMarqueeText(const QString &v) {
@@ -284,6 +306,11 @@ void DotMatrixDisplay::setMarqueeText(const QString &v) {
     m_normalizedMarquee = normalizeAsciiMarquee(v);
     m_marqueeColOffset = 0.0f;
     emit marqueeTextChanged();
+    if (!m_timer.isActive() && m_active && isVisible() && m_cols > 0 && m_rows > 0) {
+        stepSimulation(0.0f);
+        m_frameDirty = true;
+        update();
+    }
 }
 
 void DotMatrixDisplay::setTimeText(const QString &v) {
@@ -291,6 +318,11 @@ void DotMatrixDisplay::setTimeText(const QString &v) {
         return;
     m_timeText = v;
     emit timeTextChanged();
+    if (!m_timer.isActive() && m_active && isVisible() && m_cols > 0 && m_rows > 0) {
+        stepSimulation(0.0f);
+        m_frameDirty = true;
+        update();
+    }
 }
 
 void DotMatrixDisplay::setProgress(double v) {
@@ -299,6 +331,11 @@ void DotMatrixDisplay::setProgress(double v) {
         return;
     m_progress = clamped;
     emit progressChanged();
+    if (!m_timer.isActive() && m_active && isVisible() && m_cols > 0 && m_rows > 0) {
+        stepSimulation(0.0f);
+        m_frameDirty = true;
+        update();
+    }
 }
 
 void DotMatrixDisplay::setSpectrum(const QVariantList &v) {
@@ -327,6 +364,7 @@ void DotMatrixDisplay::setBackgroundColor(const QColor &c) {
     m_bgColor = c;
     rebuildPalette();
     m_bgDirty = true;
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
@@ -337,6 +375,7 @@ void DotMatrixDisplay::setUnlitColor(const QColor &c) {
     m_unlitColor = c;
     rebuildPalette();
     m_bgDirty = true;
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
@@ -346,6 +385,7 @@ void DotMatrixDisplay::setAccentColor(const QColor &c) {
         return;
     m_accentColor = c;
     rebuildPalette();
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
@@ -356,6 +396,7 @@ void DotMatrixDisplay::setForegroundColor(const QColor &c) {
     m_fgColor = c;
     rebuildPalette();
     m_bgDirty = true;
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
@@ -364,6 +405,7 @@ void DotMatrixDisplay::setThemeColors(const QVariantMap &p) {
     m_paletteMap = p;
     rebuildPalette();
     m_bgDirty = true;
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
@@ -374,19 +416,25 @@ void DotMatrixDisplay::setLightTheme(bool v) {
     m_lightTheme = v;
     rebuildPalette();
     m_bgDirty = true;
+    m_frameDirty = true;
     emit themeChanged();
     update();
 }
 
 void DotMatrixDisplay::updateTimerState() {
-    const bool shouldRun = m_active && isVisible() && width() > 4 && height() > 4;
+    const bool shouldRun = m_active && m_playing && isVisible() && width() > 4 && height() > 4;
     if (shouldRun) {
         if (!m_timer.isActive()) {
+            m_framePending.store(false, std::memory_order_release);
+            m_missedFrames = 0;
+            m_timer.setInterval(33);
             m_clock.start();
             m_timer.start();
         }
     } else {
         m_timer.stop();
+        m_framePending.store(false, std::memory_order_release);
+        m_missedFrames = 0;
     }
 }
 
@@ -397,6 +445,7 @@ void DotMatrixDisplay::geometryChange(const QRectF &newGeometry, const QRectF &o
         updateTimerState();
         if (m_cols > 0 && m_rows > 0) {
             stepSimulation(0.016f);
+            m_frameDirty = true;
             update();
         }
     }
@@ -405,9 +454,12 @@ void DotMatrixDisplay::geometryChange(const QRectF &newGeometry, const QRectF &o
 void DotMatrixDisplay::itemChange(ItemChange change, const ItemChangeData &value) {
     QQuickItem::itemChange(change, value);
     if (change == ItemVisibleHasChanged || change == ItemSceneChange) {
+        m_framePending.store(false, std::memory_order_release);
+        m_missedFrames = 0;
         updateTimerState();
         if (m_active && isVisible() && m_cols > 0 && m_rows > 0) {
             stepSimulation(0.016f);
+            m_frameDirty = true;
             update();
         }
     }
@@ -419,8 +471,13 @@ void DotMatrixDisplay::rebuildGridDimensions() {
     if (w < 8.0f || h < 8.0f) {
         m_cols = 0;
         m_rows = 0;
+        m_imgW = 0;
+        m_imgH = 0;
         m_cells.clear();
+        m_colCenterX.clear();
+        m_rowCenterY.clear();
         m_bgDirty = true;
+        m_frameDirty = true;
         return;
     }
 
@@ -438,6 +495,15 @@ void DotMatrixDisplay::rebuildGridDimensions() {
     m_offsetX = (w - static_cast<float>(newCols) * m_pitch) * 0.5f;
     m_offsetY = (h - static_cast<float>(newRows) * m_pitch) * 0.5f;
 
+    // Cap the CPU raster buffer pitch while preserving logical LED grid density;
+    // the scene-graph quad hardware-filters to the window size.
+    m_renderPitch = std::min(m_pitch, kMaxRenderPitch);
+    const float scale = m_renderPitch / m_pitch;
+    m_imgW = std::max(1, static_cast<int>(std::round(w * scale)));
+    m_imgH = std::max(1, static_cast<int>(std::round(h * scale)));
+    m_renderOffsetX = m_offsetX * scale;
+    m_renderOffsetY = m_offsetY * scale;
+
     if (newCols != m_cols || newRows != m_rows) {
         m_cols = newCols;
         m_rows = newRows;
@@ -451,26 +517,41 @@ void DotMatrixDisplay::rebuildGridDimensions() {
             r.phase = randFloat() * kTwoPi;
         }
     }
+
+    m_colCenterX.resize(static_cast<size_t>(m_cols));
+    for (int c = 0; c < m_cols; ++c)
+        m_colCenterX[static_cast<size_t>(c)] = static_cast<int>(std::round(m_renderOffsetX + (static_cast<float>(c) + 0.5f) * m_renderPitch));
+    m_rowCenterY.resize(static_cast<size_t>(m_rows));
+    for (int r = 0; r < m_rows; ++r)
+        m_rowCenterY[static_cast<size_t>(r)] = static_cast<int>(std::round(m_renderOffsetY + (static_cast<float>(r) + 0.5f) * m_renderPitch));
+
     rebuildStampMasks();
     m_bgDirty = true;
+    m_frameDirty = true;
 }
 
 void DotMatrixDisplay::rebuildStampMasks() {
-    m_stampR = std::max(3, static_cast<int>(std::ceil(m_pitch * 0.90f)));
+    m_stampR = std::max(3, static_cast<int>(std::ceil(m_renderPitch * 0.90f)));
     m_stampSize = m_stampR * 2 + 1;
     const size_t total = static_cast<size_t>(m_stampSize * m_stampSize);
     m_haloMask.assign(total, 0);
     m_coreMask.assign(total, 0);
     m_hotMask.assign(total, 0);
+    m_haloSpans.assign(static_cast<size_t>(m_stampSize), Span{});
+    m_coreSpans.assign(static_cast<size_t>(m_stampSize), Span{});
 
-    const float coreR = m_pitch * 0.34f;
-    const float haloSigma = m_pitch * 0.54f;
-    const float hotSigma = m_pitch * 0.21f;
-    const float hotShift = -m_pitch * 0.06f;
+    const float coreR = m_renderPitch * 0.34f;
+    const float haloSigma = m_renderPitch * 0.54f;
+    const float hotSigma = m_renderPitch * 0.21f;
+    const float hotShift = -m_renderPitch * 0.06f;
 
     for (int dy = -m_stampR; dy <= m_stampR; ++dy) {
+        int hMin = m_stampSize, hMax = -1;
+        int cMin = m_stampSize, cMax = -1;
+        const int sy = dy + m_stampR;
         for (int dx = -m_stampR; dx <= m_stampR; ++dx) {
-            const size_t idx = static_cast<size_t>((dy + m_stampR) * m_stampSize + (dx + m_stampR));
+            const int sx = dx + m_stampR;
+            const size_t idx = static_cast<size_t>(sy * m_stampSize + sx);
             const float fx = static_cast<float>(dx);
             const float fy = static_cast<float>(dy);
             const float d = std::sqrt(fx * fx + fy * fy);
@@ -485,23 +566,36 @@ void DotMatrixDisplay::rebuildStampMasks() {
             const float hd = std::hypot(fx - hotShift, fy - hotShift);
             const float hot = core * std::exp(-(hd * hd) / (hotSigma * hotSigma));
 
-            m_haloMask[idx] = static_cast<uint8_t>(std::clamp(halo * 255.0f, 0.0f, 255.0f));
-            m_coreMask[idx] = static_cast<uint8_t>(std::clamp(core * 255.0f, 0.0f, 255.0f));
+            const uint8_t hv = static_cast<uint8_t>(std::clamp(halo * 255.0f, 0.0f, 255.0f));
+            const uint8_t cv = static_cast<uint8_t>(std::clamp(core * 255.0f, 0.0f, 255.0f));
+            m_haloMask[idx] = hv;
+            m_coreMask[idx] = cv;
             m_hotMask[idx] = static_cast<uint8_t>(std::clamp(hot * 255.0f, 0.0f, 255.0f));
+
+            if (hv >= 4) {
+                hMin = std::min(hMin, sx);
+                hMax = std::max(hMax, sx);
+            }
+            if (cv > 0) {
+                cMin = std::min(cMin, sx);
+                cMax = std::max(cMax, sx);
+            }
         }
+        m_haloSpans[static_cast<size_t>(sy)] = (hMax >= hMin) ? Span{hMin - m_stampR, hMax - m_stampR} : Span{0, -1};
+        m_coreSpans[static_cast<size_t>(sy)] = (cMax >= cMin) ? Span{cMin - m_stampR, cMax - m_stampR} : Span{0, -1};
     }
 }
 
 void DotMatrixDisplay::rebuildBackgroundImage() {
     m_bgDirty = false;
-    const int iw = std::max(1, static_cast<int>(std::round(width())));
-    const int ih = std::max(1, static_cast<int>(std::round(height())));
+    const int iw = std::max(1, m_imgW);
+    const int ih = std::max(1, m_imgH);
 
-    m_bgImage = QImage(iw, ih, QImage::Format_RGB32);
+    m_bgImage = QImage(iw, ih, QImage::Format_RGBA8888);
     const int bgr = m_bgColor.red();
     const int bgg = m_bgColor.green();
     const int bgb = m_bgColor.blue();
-    m_bgImage.fill(packRgb32(bgr, bgg, bgb));
+    m_bgImage.fill(m_bgColor);
 
     if (m_cols <= 0 || m_rows <= 0 || m_stampSize <= 0) {
         m_frameImage = m_bgImage.copy();
@@ -514,37 +608,41 @@ void DotMatrixDisplay::rebuildBackgroundImage() {
 
     // Subtle specular glint on the recessed unlit glass LED dome.
     const int glintDelta = m_lightTheme ? -12 : 14;
-    const int wellR = std::max(2, static_cast<int>(std::ceil(m_pitch * 0.38f)));
+    const int wellR = std::max(2, static_cast<int>(std::ceil(m_renderPitch * 0.38f)));
 
     auto *bits = reinterpret_cast<uint32_t *>(m_bgImage.bits());
     const int stride = m_bgImage.bytesPerLine() / 4;
 
     for (int r = 0; r < m_rows; ++r) {
-        const int cy = static_cast<int>(std::round(m_offsetY + (static_cast<float>(r) + 0.5f) * m_pitch));
-        for (int c = 0; c < m_cols; ++c) {
-            const int cx = static_cast<int>(std::round(m_offsetX + (static_cast<float>(c) + 0.5f) * m_pitch));
-            const int yMin = std::max(0, cy - wellR);
-            const int yMax = std::min(ih - 1, cy + wellR);
-            const int xMin = std::max(0, cx - wellR);
-            const int xMax = std::min(iw - 1, cx + wellR);
-            for (int py = yMin; py <= yMax; ++py) {
-                const int sy = (py - cy) + m_stampR;
-                uint32_t *rowPtr = bits + py * stride;
+        const int cy = m_rowCenterY[static_cast<size_t>(r)];
+        const int yMin = std::max(0, cy - wellR);
+        const int yMax = std::min(ih - 1, cy + wellR);
+        for (int py = yMin; py <= yMax; ++py) {
+            const int sy = (py - cy) + m_stampR;
+            const Span span = m_coreSpans[static_cast<size_t>(sy)];
+            if (span.end < span.start)
+                continue;
+            uint32_t *rowPtr = bits + py * stride;
+            const uint8_t *cRow = m_coreMask.data() + sy * m_stampSize;
+            const uint8_t *hRow = m_hotMask.data() + sy * m_stampSize;
+            for (int c = 0; c < m_cols; ++c) {
+                const int cx = m_colCenterX[static_cast<size_t>(c)];
+                const int xMin = std::max(0, cx + span.start);
+                const int xMax = std::min(iw - 1, cx + span.end);
                 for (int px = xMin; px <= xMax; ++px) {
                     const int sx = (px - cx) + m_stampR;
-                    const int maskIdx = sy * m_stampSize + sx;
-                    const int cm = m_coreMask[static_cast<size_t>(maskIdx)];
+                    const int cm = cRow[sx];
                     if (cm == 0)
                         continue;
-                    const int hm = m_hotMask[static_cast<size_t>(maskIdx)];
-                    const int lr = ur + (glintDelta * hm) / 255;
-                    const int lg = ug + (glintDelta * hm) / 255;
-                    const int lb = ub + (glintDelta * hm) / 255;
-                    const int inv = 255 - cm;
-                    const int outR = (bgr * inv + lr * cm) / 255;
-                    const int outG = (bgg * inv + lg * cm) / 255;
-                    const int outB = (bgb * inv + lb * cm) / 255;
-                    rowPtr[px] = packRgb32(outR, outG, outB);
+                    const int hm = hRow[sx];
+                    const int lr = ur + ((glintDelta * hm + 128) >> 8);
+                    const int lg = ug + ((glintDelta * hm + 128) >> 8);
+                    const int lb = ub + ((glintDelta * hm + 128) >> 8);
+                    const int inv = 256 - cm;
+                    const int outR = (bgr * inv + lr * cm + 128) >> 8;
+                    const int outG = (bgg * inv + lg * cm + 128) >> 8;
+                    const int outB = (bgb * inv + lb * cm + 128) >> 8;
+                    rowPtr[px] = packRgba32(outR, outG, outB);
                 }
             }
         }
@@ -555,14 +653,14 @@ void DotMatrixDisplay::rebuildBackgroundImage() {
 
 void DotMatrixDisplay::renderFrameImage() {
     if (m_bgDirty || m_bgImage.isNull()
-        || m_bgImage.width() != std::max(1, static_cast<int>(std::round(width())))
-        || m_bgImage.height() != std::max(1, static_cast<int>(std::round(height())))) {
+        || m_bgImage.width() != std::max(1, m_imgW)
+        || m_bgImage.height() != std::max(1, m_imgH)) {
         rebuildBackgroundImage();
     }
     if (m_bgImage.isNull() || m_cols <= 0 || m_rows <= 0 || m_stampSize <= 0)
         return;
 
-    if (m_frameImage.size() != m_bgImage.size())
+    if (m_frameImage.size() != m_bgImage.size() || m_frameImage.format() != m_bgImage.format())
         m_frameImage = m_bgImage.copy();
     else
         std::memcpy(m_frameImage.bits(), m_bgImage.constBits(), static_cast<size_t>(m_bgImage.sizeInBytes()));
@@ -571,16 +669,19 @@ void DotMatrixDisplay::renderFrameImage() {
     const int ih = m_frameImage.height();
     auto *bits = reinterpret_cast<uint32_t *>(m_frameImage.bits());
     const int stride = m_frameImage.bytesPerLine() / 4;
-    const int coreLim = std::max(2, static_cast<int>(std::ceil(m_pitch * 0.42f)));
+    const int coreLim = std::max(2, static_cast<int>(std::ceil(m_renderPitch * 0.42f)));
 
     // Pass 1: Optical radial Gaussian LED bloom (additive in dark mode, tinted shadow in light mode).
     for (int r = 0; r < m_rows; ++r) {
-        const int cy = static_cast<int>(std::round(m_offsetY + (static_cast<float>(r) + 0.5f) * m_pitch));
+        const int cy = m_rowCenterY[static_cast<size_t>(r)];
+        const int yMin = std::max(0, cy - m_stampR);
+        const int yMax = std::min(ih - 1, cy + m_stampR);
+        const size_t rowBase = static_cast<size_t>(r * m_cols);
         for (int c = 0; c < m_cols; ++c) {
-            const auto &cell = m_cells[static_cast<size_t>(r * m_cols + c)];
-            if (cell.intensity <= 0.16f)
+            const auto &cell = m_cells[rowBase + static_cast<size_t>(c)];
+            if (cell.intensity <= 0.20f)
                 continue;
-            const int cx = static_cast<int>(std::round(m_offsetX + (static_cast<float>(c) + 0.5f) * m_pitch));
+            const int cx = m_colCenterX[static_cast<size_t>(c)];
             const float glow = cell.intensity * cell.intensity * (m_lightTheme ? 0.22f : 0.46f);
             const int gr = static_cast<int>(cell.r * glow * 255.0f);
             const int gg = static_cast<int>(cell.g * glow * 255.0f);
@@ -590,13 +691,13 @@ void DotMatrixDisplay::renderFrameImage() {
             const int cg = static_cast<int>(cell.g * 255.0f);
             const int cb = static_cast<int>(cell.b * 255.0f);
 
-            const int yMin = std::max(0, cy - m_stampR);
-            const int yMax = std::min(ih - 1, cy + m_stampR);
-            const int xMin = std::max(0, cx - m_stampR);
-            const int xMax = std::min(iw - 1, cx + m_stampR);
-
             for (int py = yMin; py <= yMax; ++py) {
                 const int sy = (py - cy) + m_stampR;
+                const Span span = m_haloSpans[static_cast<size_t>(sy)];
+                if (span.end < span.start)
+                    continue;
+                const int xMin = std::max(0, cx + span.start);
+                const int xMax = std::min(iw - 1, cx + span.end);
                 uint32_t *rowPtr = bits + py * stride;
                 const uint8_t *hRow = m_haloMask.data() + sy * m_stampSize;
                 for (int px = xMin; px <= xMax; ++px) {
@@ -604,17 +705,19 @@ void DotMatrixDisplay::renderFrameImage() {
                     if (hm < 4)
                         continue;
                     const uint32_t dst = rowPtr[px];
-                    const int dr = static_cast<int>((dst >> 16) & 0xFFu);
+                    const int dr = static_cast<int>(dst & 0xFFu);
                     const int dg = static_cast<int>((dst >> 8) & 0xFFu);
-                    const int db = static_cast<int>(dst & 0xFFu);
+                    const int db = static_cast<int>((dst >> 16) & 0xFFu);
                     if (!m_lightTheme) {
-                        rowPtr[px] = packRgb32(dr + (gr * hm) / 255, dg + (gg * hm) / 255, db + (gb * hm) / 255);
+                        rowPtr[px] = packRgba32(dr + ((gr * hm + 128) >> 8),
+                                                dg + ((gg * hm + 128) >> 8),
+                                                db + ((gb * hm + 128) >> 8));
                     } else {
-                        const int a = (glowAlpha * hm) / 255;
-                        const int inv = 255 - a;
-                        rowPtr[px] = packRgb32((dr * inv + cr * a) / 255,
-                                               (dg * inv + cg * a) / 255,
-                                               (db * inv + cb * a) / 255);
+                        const int a = (glowAlpha * hm + 128) >> 8;
+                        const int inv = 256 - a;
+                        rowPtr[px] = packRgba32((dr * inv + cr * a + 128) >> 8,
+                                                (dg * inv + cg * a + 128) >> 8,
+                                                (db * inv + cb * a + 128) >> 8);
                     }
                 }
             }
@@ -623,25 +726,28 @@ void DotMatrixDisplay::renderFrameImage() {
 
     // Pass 2: Crisp circular LED cores with subtle 3D incandescent glass dome hot-spot.
     for (int r = 0; r < m_rows; ++r) {
-        const int cy = static_cast<int>(std::round(m_offsetY + (static_cast<float>(r) + 0.5f) * m_pitch));
+        const int cy = m_rowCenterY[static_cast<size_t>(r)];
+        const int yMin = std::max(0, cy - coreLim);
+        const int yMax = std::min(ih - 1, cy + coreLim);
+        const size_t rowBase = static_cast<size_t>(r * m_cols);
         for (int c = 0; c < m_cols; ++c) {
-            const auto &cell = m_cells[static_cast<size_t>(r * m_cols + c)];
+            const auto &cell = m_cells[rowBase + static_cast<size_t>(c)];
             if (cell.intensity <= 0.04f)
                 continue;
-            const int cx = static_cast<int>(std::round(m_offsetX + (static_cast<float>(c) + 0.5f) * m_pitch));
+            const int cx = m_colCenterX[static_cast<size_t>(c)];
             const int alpha255 = static_cast<int>(std::clamp(cell.intensity * 1.12f, 0.0f, 1.0f) * 255.0f);
             const int cr = static_cast<int>(cell.r * 255.0f);
             const int cg = static_cast<int>(cell.g * 255.0f);
             const int cb = static_cast<int>(cell.b * 255.0f);
             const int hotBoost = m_lightTheme ? 0 : static_cast<int>(cell.intensity * cell.intensity * 140.0f);
 
-            const int yMin = std::max(0, cy - coreLim);
-            const int yMax = std::min(ih - 1, cy + coreLim);
-            const int xMin = std::max(0, cx - coreLim);
-            const int xMax = std::min(iw - 1, cx + coreLim);
-
             for (int py = yMin; py <= yMax; ++py) {
                 const int sy = (py - cy) + m_stampR;
+                const Span span = m_coreSpans[static_cast<size_t>(sy)];
+                if (span.end < span.start)
+                    continue;
+                const int xMin = std::max(0, cx + span.start);
+                const int xMax = std::min(iw - 1, cx + span.end);
                 uint32_t *rowPtr = bits + py * stride;
                 const uint8_t *cRow = m_coreMask.data() + sy * m_stampSize;
                 const uint8_t *hRow = m_hotMask.data() + sy * m_stampSize;
@@ -650,19 +756,19 @@ void DotMatrixDisplay::renderFrameImage() {
                     const int cm = cRow[sx];
                     if (cm == 0)
                         continue;
-                    const int a = (cm * alpha255) / 255;
-                    const int inv = 255 - a;
-                    const int hm = (hRow[sx] * hotBoost) / 255;
-                    const int lr = cr + ((255 - cr) * hm) / 255;
-                    const int lg = cg + ((255 - cg) * hm) / 255;
-                    const int lb = cb + ((255 - cb) * hm) / 255;
+                    const int a = (cm * alpha255 + 128) >> 8;
+                    const int inv = 256 - a;
+                    const int hm = (hRow[sx] * hotBoost + 128) >> 8;
+                    const int lr = cr + (((255 - cr) * hm + 128) >> 8);
+                    const int lg = cg + (((255 - cg) * hm + 128) >> 8);
+                    const int lb = cb + (((255 - cb) * hm + 128) >> 8);
                     const uint32_t dst = rowPtr[px];
-                    const int dr = static_cast<int>((dst >> 16) & 0xFFu);
+                    const int dr = static_cast<int>(dst & 0xFFu);
                     const int dg = static_cast<int>((dst >> 8) & 0xFFu);
-                    const int db = static_cast<int>(dst & 0xFFu);
-                    rowPtr[px] = packRgb32((dr * inv + lr * a) / 255,
-                                           (dg * inv + lg * a) / 255,
-                                           (db * inv + lb * a) / 255);
+                    const int db = static_cast<int>((dst >> 16) & 0xFFu);
+                    rowPtr[px] = packRgba32((dr * inv + lr * a + 128) >> 8,
+                                            (dg * inv + lg * a + 128) >> 8,
+                                            (db * inv + lb * a + 128) >> 8);
                 }
             }
         }
@@ -1442,31 +1548,47 @@ void DotMatrixDisplay::renderPlasma(int y0, int h, float dt) {
     const float fx2 = 0.5f + 0.34f * std::cos(t * 0.61f + 1.4f);
     const float fy2 = 0.5f + 0.28f * std::sin(t * 0.83f + 0.7f);
 
+    std::vector<float> colW1(static_cast<size_t>(m_cols));
+    std::vector<float> colSpec(static_cast<size_t>(m_cols));
+    std::vector<float> colDx1(static_cast<size_t>(m_cols));
+    std::vector<float> colDx2(static_cast<size_t>(m_cols));
+    for (int c = 0; c < m_cols; ++c) {
+        const float nx = static_cast<float>(c) * invW;
+        const int band = std::min(31, static_cast<int>(nx * 31.99f));
+        const float spec = m_smoothSpectrum[static_cast<size_t>(band)];
+        colSpec[static_cast<size_t>(c)] = spec;
+        colW1[static_cast<size_t>(c)] = std::sin(nx * 9.5f + t + spec * 3.0f);
+        colDx1[static_cast<size_t>(c)] = (nx - fx1) * 1.45f;
+        colDx2[static_cast<size_t>(c)] = (nx - fx2) * 1.45f;
+    }
+
+    const float kMid = 13.0f + 5.0f * m_mid;
+    const float kTreble = 11.0f + 6.0f * m_treble;
+
     for (int r = 0; r < h; ++r) {
         const float ny = static_cast<float>(r) * invH;
         const float dy1 = ny - fy1;
         const float dy2 = ny - fy2;
+        const float dy1Sq = dy1 * dy1;
+        const float dy2Sq = dy2 * dy2;
+        const float w2 = std::sin(ny * 7.5f - t * 0.85f + m_bass * 2.4f);
         for (int c = 0; c < m_cols; ++c) {
-            const float nx = static_cast<float>(c) * invW;
-            const int band = std::min(31, static_cast<int>(nx * 31.99f));
-            const float spec = m_smoothSpectrum[static_cast<size_t>(band)];
+            const float spec = colSpec[static_cast<size_t>(c)];
+            const float dx1 = colDx1[static_cast<size_t>(c)];
+            const float dx2 = colDx2[static_cast<size_t>(c)];
+            const float d1 = std::sqrt(dx1 * dx1 + dy1Sq);
+            const float d2 = std::sqrt(dx2 * dx2 + dy2Sq);
 
-            const float dx1 = (nx - fx1) * 1.45f;
-            const float dx2 = (nx - fx2) * 1.45f;
-            const float d1 = std::sqrt(dx1 * dx1 + dy1 * dy1);
-            const float d2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
-
-            const float w1 = std::sin(nx * 9.5f + t + spec * 3.0f);
-            const float w2 = std::sin(ny * 7.5f - t * 0.85f + m_bass * 2.4f);
-            const float w3 = std::sin(d1 * (13.0f + 5.0f * m_mid) - t * 1.7f);
-            const float w4 = std::cos(d2 * (11.0f + 6.0f * m_treble) + t * 1.3f);
+            const float w1 = colW1[static_cast<size_t>(c)];
+            const float w3 = std::sin(d1 * kMid - t * 1.7f);
+            const float w4 = std::cos(d2 * kTreble + t * 1.3f);
 
             const float field = (w1 + w2 + w3 + w4) * 0.25f; // [-1, 1]
             const float norm = 0.5f + 0.5f * field;
 
             // Create crisp luminous topographic contour bands so it pops on a dot matrix!
             const float contour = std::abs(std::sin(norm * kPi * 3.0f + m_beatPulse * 0.6f));
-            const float crest = std::pow(contour, 1.55f);
+            const float crest = contour * std::sqrt(contour);
             const float inten = (0.14f + 0.74f * crest) * (0.62f + 0.48f * spec + 0.24f * m_beatPulse);
 
             if (inten > 0.14f) {
@@ -1785,13 +1907,22 @@ void DotMatrixDisplay::renderCascade(int y0, int h, float dt) {
 // GPU SCENE GRAPH RENDERER (1 Single Textured Quad — Works on GL, Vulkan & SW)
 // ============================================================================
 QSGNode *DotMatrixDisplay::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) {
+    m_framePending.store(false, std::memory_order_release);
+
     auto *node = static_cast<QSGSimpleTextureNode *>(oldNode);
     if (!node) {
         node = new QSGSimpleTextureNode();
         node->setOwnsTexture(true);
         node->setFiltering(QSGTexture::Linear);
+        m_frameDirty = true;
     }
 
+    if (!m_frameDirty && node->texture()) {
+        node->setRect(boundingRect());
+        return node;
+    }
+
+    m_frameDirty = false;
     renderFrameImage();
     if (!m_frameImage.isNull() && window()) {
         node->setTexture(window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque));

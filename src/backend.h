@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QVector>
 #include <memory>
 
 #include "portalfilepicker.h"
@@ -27,16 +28,18 @@ class Backend : public QObject {
     Q_PROPERTY(QString trackArtUrl READ trackArtUrl NOTIFY playbackChanged)
     Q_PROPERTY(QString trackFormat READ trackFormat NOTIFY playbackChanged)
     Q_PROPERTY(int trackBitrate READ trackBitrate NOTIFY playbackChanged)
-    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY telemetryChanged)
+    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY positionChanged)
+    Q_PROPERTY(QString formattedPosition READ formattedPosition NOTIFY positionSecChanged)
     Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY playbackChanged)
+    Q_PROPERTY(QString formattedDuration READ formattedDuration NOTIFY playbackChanged)
     Q_PROPERTY(double volume READ volume NOTIFY playbackChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY playbackChanged)
     Q_PROPERTY(double balance READ balance NOTIFY playbackChanged)
     Q_PROPERTY(bool shuffle READ shuffle NOTIFY playbackChanged)
     Q_PROPERTY(QString repeatMode READ repeatMode NOTIFY playbackChanged)
-    Q_PROPERTY(QVariantList spectrum READ spectrum NOTIFY telemetryChanged)
-    Q_PROPERTY(double levelLeft READ levelLeft NOTIFY telemetryChanged)
-    Q_PROPERTY(double levelRight READ levelRight NOTIFY telemetryChanged)
+    Q_PROPERTY(QVariantList spectrum READ spectrum NOTIFY spectrumChanged)
+    Q_PROPERTY(double levelLeft READ levelLeft NOTIFY spectrumChanged)
+    Q_PROPERTY(double levelRight READ levelRight NOTIFY spectrumChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -70,7 +73,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList lyricsLines READ lyricsLines NOTIFY lyricsChanged)
     Q_PROPERTY(bool lyricsSynced READ lyricsSynced NOTIFY lyricsChanged)
     Q_PROPERTY(QString lyricsSource READ lyricsSource NOTIFY lyricsChanged)
-    Q_PROPERTY(int activeLyricsIndex READ activeLyricsIndex NOTIFY telemetryChanged)
+    Q_PROPERTY(int activeLyricsIndex READ activeLyricsIndex NOTIFY activeLyricsIndexChanged)
 
     Q_PROPERTY(QString plexPinCode READ plexPinCode NOTIFY plexPinChanged)
     Q_PROPERTY(QString plexAuthToken READ plexAuthToken NOTIFY plexPinChanged)
@@ -95,7 +98,9 @@ public:
     QString trackFormat() const { return m_trackFormat; }
     int trackBitrate() const { return m_trackBitrate; }
     qint64 positionMs() const { return m_positionMs; }
+    QString formattedPosition() const { return formatDuration(m_positionMs); }
     qint64 durationMs() const { return m_durationMs; }
+    QString formattedDuration() const { return formatDuration(m_durationMs); }
     double volume() const { return m_volume; }
     bool muted() const { return m_muted; }
     double balance() const { return m_balance; }
@@ -210,6 +215,7 @@ public:
     Q_INVOKABLE void setVisualizerStyle(int style);
     Q_INVOKABLE void cycleVisualizer(int delta = 1);
     Q_INVOKABLE void toggleVisualizerAutoCycle();
+    Q_INVOKABLE void setVisualizerActive(bool active);
 
     // Helper for QML time display
     Q_INVOKABLE QString formatDuration(qint64 ms) const;
@@ -219,7 +225,10 @@ public slots:
 
 signals:
     void playbackChanged();
-    void telemetryChanged();
+    void positionChanged();
+    void positionSecChanged();
+    void spectrumChanged();
+    void activeLyricsIndexChanged();
     void statusChanged();
     void errorChanged();
     void busyChanged();
@@ -252,6 +261,7 @@ private:
     void reloadQueue();
     QString remoteSearchTarget() const;
     void runRemoteSearchInternal(bool silentErrors);
+    void updatePlaybackTimerInterval();
     void updateActiveLyricsLine();
     void pushEq();
     void setBusy(int delta);
@@ -315,10 +325,15 @@ private:
     QString m_eqPreset = QStringLiteral("Flat");
 
     QVariantList m_lyricsLines;
+    QVector<qint64> m_lyricsTimestamps;
     bool m_lyricsSynced = false;
     QString m_lyricsSource;
     int m_activeLyricsIndex = -1;
     QString m_lyricsTrackId;
+
+    qint64 m_lastEmittedPosMs = -1;
+    qint64 m_lastEmittedPosSec = -1;
+    bool m_visualizerActive = false;
 
     qint64 m_plexPinId = 0;
     QString m_plexClientId;

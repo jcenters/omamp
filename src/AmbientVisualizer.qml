@@ -28,11 +28,11 @@ Item {
         compact: false
         styleIndex: root.styleIndex
         playing: backend.playing
-        spectrum: backend.spectrum
-        levelLeft: backend.levelLeft
-        levelRight: backend.levelRight
-        progress: backend.durationMs > 0 ? Math.min(1.0, backend.positionMs / backend.durationMs) : 0.0
-        timeText: backend.formatDuration(backend.positionMs) + " / " + backend.formatDuration(backend.durationMs)
+        spectrum: root.visible && backend.playing ? backend.spectrum : []
+        levelLeft: root.visible && backend.playing ? backend.levelLeft : 0
+        levelRight: root.visible && backend.playing ? backend.levelRight : 0
+        progress: root.visible && backend.durationMs > 0 ? Math.min(1.0, backend.positionMs / backend.durationMs) : 0.0
+        timeText: root.visible ? (backend.formattedPosition + " / " + backend.formattedDuration) : ""
         marqueeText: {
             if (!backend.hasTrack)
                 return "OMAMP  *  READY"

@@ -9,6 +9,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <array>
+#include <atomic>
 #include <vector>
 
 // High-performance GPU scene-graph unified LED dot-matrix display.
@@ -123,6 +124,11 @@ private:
         float g = 0.0f;
         float b = 0.0f;
         float intensity = 0.0f;
+    };
+
+    struct Span {
+        int start = 0;
+        int end = -1;
     };
 
     struct Shockwave {
@@ -248,18 +254,30 @@ private:
 
     // Physical dot matrix grid & precomputed LED stamp buffers
     float m_pitch = 10.0f;
+    float m_renderPitch = 7.0f;
     int m_cols = 0;
     int m_rows = 0;
     float m_offsetX = 0.0f;
     float m_offsetY = 0.0f;
+    int m_imgW = 0;
+    int m_imgH = 0;
+    float m_renderOffsetX = 0.0f;
+    float m_renderOffsetY = 0.0f;
     bool m_bgDirty = true;
+    bool m_frameDirty = true;
+    std::atomic<bool> m_framePending{false};
+    int m_missedFrames = 0;
     std::vector<Cell> m_cells;
+    std::vector<int> m_colCenterX;
+    std::vector<int> m_rowCenterY;
 
     int m_stampR = 0;
     int m_stampSize = 0;
     std::vector<uint8_t> m_haloMask;
     std::vector<uint8_t> m_coreMask;
     std::vector<uint8_t> m_hotMask;
+    std::vector<Span> m_haloSpans;
+    std::vector<Span> m_coreSpans;
     QImage m_bgImage;
     QImage m_frameImage;
 

@@ -76,16 +76,21 @@ impl Biquad {
 
 pub const FFT_SIZE: usize = 512;
 pub const SPECTRUM_BANDS: usize = 32;
+const FFT_HOP_FRAMES: usize = 1536; // ~31.25 Hz at 48 kHz
 
 /// Pure-Rust real-time DSP pipeline: 10-band biquad EQ, preamp, volume/balance,
 /// stereo VU peak detector, and 32-band logarithmic FFT spectrum analyzer.
 pub struct DspPipeline {
     sample_rate: f32,
     eq_enabled: bool,
+    eq_is_flat: bool,
     preamp_gain: f32,
     filters: [Biquad; 10],
+    hann_window: [f32; FFT_SIZE],
+    band_bins: [(usize, usize); SPECTRUM_BANDS],
     fft_ring: [f32; FFT_SIZE],
     fft_pos: usize,
+    frames_since_fft: usize,
     spectrum: [f32; SPECTRUM_BANDS],
     level_l: f32,
     level_r: f32,
@@ -97,13 +102,35 @@ impl DspPipeline {
         for (i, freq) in EqSettings::FREQUENCIES.iter().enumerate() {
             filters[i] = Biquad::peaking(*freq, sample_rate, 1.4, 0.0);
         }
+        let mut hann_window = [0.0_f32; FFT_SIZE];
+        for (i, slot) in hann_window.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE - 1) as f32).cos());
+        }
+        let half = FFT_SIZE / 2;
+        let min_bin = 1.0_f32;
+        let max_bin = (half - 1) as f32;
+        let log_ratio = (max_bin / min_bin).ln();
+        let mut band_bins = [(0usize, 1usize); SPECTRUM_BANDS];
+        for (band, slot) in band_bins.iter_mut().enumerate() {
+            let f0 = band as f32 / SPECTRUM_BANDS as f32;
+            let f1 = (band + 1) as f32 / SPECTRUM_BANDS as f32;
+            let b0 = (min_bin * (f0 * log_ratio).exp()).floor() as usize;
+            let b1 = ((min_bin * (f1 * log_ratio).exp()).ceil() as usize)
+                .max(b0 + 1)
+                .min(half);
+            *slot = (b0, b1);
+        }
         Self {
             sample_rate,
             eq_enabled: true,
+            eq_is_flat: true,
             preamp_gain: 1.0,
             filters,
+            hann_window,
+            band_bins,
             fft_ring: [0.0; FFT_SIZE],
             fft_pos: 0,
+            frames_since_fft: FFT_HOP_FRAMES,
             spectrum: [0.0; SPECTRUM_BANDS],
             level_l: 0.0,
             level_r: 0.0,
@@ -112,11 +139,17 @@ impl DspPipeline {
 
     pub fn update_eq(&mut self, settings: &EqSettings) {
         self.eq_enabled = settings.enabled;
-        self.preamp_gain = 10.0_f32.powf(settings.preamp_db.clamp(-12.0, 12.0) / 20.0);
+        let preamp_db = settings.preamp_db.clamp(-12.0, 12.0);
+        self.preamp_gain = 10.0_f32.powf(preamp_db / 20.0);
+        let mut flat = preamp_db.abs() < 0.01;
         for (i, &freq) in EqSettings::FREQUENCIES.iter().enumerate() {
             let db = settings.bands_db[i].clamp(-12.0, 12.0);
+            if db.abs() >= 0.01 {
+                flat = false;
+            }
             self.filters[i].set_peaking(freq, self.sample_rate, 1.4, db);
         }
+        self.eq_is_flat = flat;
     }
 
     pub fn reset(&mut self) {
@@ -125,6 +158,7 @@ impl DspPipeline {
         }
         self.fft_ring = [0.0; FFT_SIZE];
         self.fft_pos = 0;
+        self.frames_since_fft = FFT_HOP_FRAMES;
         self.spectrum = [0.0; SPECTRUM_BANDS];
         self.level_l = 0.0;
         self.level_r = 0.0;
@@ -142,15 +176,17 @@ impl DspPipeline {
         let bal = balance.clamp(-1.0, 1.0);
         let gain_l = vol * if bal > 0.0 { 1.0 - bal } else { 1.0 };
         let gain_r = vol * if bal < 0.0 { 1.0 + bal } else { 1.0 };
+        let apply_eq = self.eq_enabled && !self.eq_is_flat;
 
         let mut peak_l = 0.0_f32;
         let mut peak_r = 0.0_f32;
+        let mut frames = 0usize;
 
         for frame in samples.chunks_exact_mut(2) {
             let mut l = frame[0];
             let mut r = frame[1];
 
-            if self.eq_enabled {
+            if apply_eq {
                 l *= self.preamp_gain;
                 r *= self.preamp_gain;
                 for f in &mut self.filters {
@@ -169,17 +205,31 @@ impl DspPipeline {
 
             self.fft_ring[self.fft_pos] = 0.5 * (vis_l + vis_r);
             self.fft_pos = (self.fft_pos + 1) % FFT_SIZE;
+            frames += 1;
         }
 
         // Smooth VU decay.
         self.level_l = peak_l.max(self.level_l * 0.82);
         self.level_r = peak_r.max(self.level_r * 0.82);
-        self.recompute_spectrum();
+        self.frames_since_fft += frames;
+        if self.frames_since_fft >= FFT_HOP_FRAMES {
+            self.frames_since_fft = 0;
+            self.recompute_spectrum();
+        }
     }
 
     pub fn decay_idle(&mut self) {
+        if self.level_l == 0.0 && self.level_r == 0.0 && self.spectrum.iter().all(|&b| b == 0.0) {
+            return;
+        }
         self.level_l *= 0.78;
         self.level_r *= 0.78;
+        if self.level_l < 0.0005 {
+            self.level_l = 0.0;
+        }
+        if self.level_r < 0.0005 {
+            self.level_r = 0.0;
+        }
         for b in &mut self.spectrum {
             *b *= 0.80;
             if *b < 0.002 {
@@ -199,24 +249,13 @@ impl DspPipeline {
     fn recompute_spectrum(&mut self) {
         let mut re = [0.0_f32; FFT_SIZE];
         let mut im = [0.0_f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
+        for (i, w) in self.hann_window.iter().enumerate() {
             let idx = (self.fft_pos + i) % FFT_SIZE;
-            let hann = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE - 1) as f32).cos());
-            re[i] = self.fft_ring[idx] * hann;
+            re[i] = self.fft_ring[idx] * *w;
         }
         fft_in_place(&mut re, &mut im);
 
-        let half = FFT_SIZE / 2;
-        let min_bin = 1.0_f32;
-        let max_bin = (half - 1) as f32;
-        let log_ratio = (max_bin / min_bin).ln();
-
-        for band in 0..SPECTRUM_BANDS {
-            let f0 = band as f32 / SPECTRUM_BANDS as f32;
-            let f1 = (band + 1) as f32 / SPECTRUM_BANDS as f32;
-            let b0 = (min_bin * (f0 * log_ratio).exp()).floor() as usize;
-            let b1 = ((min_bin * (f1 * log_ratio).exp()).ceil() as usize).max(b0 + 1).min(half);
-
+        for (band, &(b0, b1)) in self.band_bins.iter().enumerate() {
             let mut sum = 0.0_f32;
             for bin in b0..b1 {
                 let mag = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt() / (FFT_SIZE as f32 * 0.25);

@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QUrl>
 #include <cmath>
+#include <limits>
 #include <thread>
 
 namespace {
@@ -50,8 +51,9 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
     if (m_core->raw && enableIpc)
         omamp_set_ipc_callback(m_core->raw, &Backend::onIpcNotify, this);
 
-    // Only ticks while actively playing audio (60Hz zero-allocation FFI telemetry).
-    m_playbackTimer.setInterval(16);
+    // Adaptive playback timer: 30Hz when a visualizer is actively running,
+    // slowing to 4Hz (250ms) when visualizers are hidden/inactive.
+    updatePlaybackTimerInterval();
     connect(&m_playbackTimer, &QTimer::timeout, this, [this] {
         if (!m_core || !m_core->raw)
             return;
@@ -62,14 +64,29 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
             refreshFromCore();
             return;
         }
-        const qint64 pos = static_cast<qint64>(tel.position_ms);
-        m_positionMs = m_durationMs > 0 ? std::min(pos, m_durationMs) : pos;
-        for (int i = 0; i < 32; ++i)
-            m_spectrum[i] = static_cast<double>(tel.spectrum[i]);
-        m_levelLeft = static_cast<double>(tel.level_left);
-        m_levelRight = static_cast<double>(tel.level_right);
+        const qint64 rawPos = static_cast<qint64>(tel.position_ms);
+        const qint64 pos = m_durationMs > 0 ? std::min(rawPos, m_durationMs) : rawPos;
+        m_positionMs = pos;
+
+        if (m_lastEmittedPosMs < 0 || std::abs(pos - m_lastEmittedPosMs) >= 200) {
+            m_lastEmittedPosMs = pos;
+            emit positionChanged();
+        }
+        const qint64 sec = pos / 1000;
+        if (sec != m_lastEmittedPosSec) {
+            m_lastEmittedPosSec = sec;
+            emit positionSecChanged();
+        }
+
         updateActiveLyricsLine();
-        emit telemetryChanged();
+
+        if (m_visualizerActive) {
+            for (int i = 0; i < 32; ++i)
+                m_spectrum[i] = static_cast<double>(tel.spectrum[i]);
+            m_levelLeft = static_cast<double>(tel.level_left);
+            m_levelRight = static_cast<double>(tel.level_right);
+            emit spectrumChanged();
+        }
     });
 
     // Only runs while waiting for the user to approve a Plex.tv PIN in their browser.
@@ -226,6 +243,7 @@ void Backend::applySnapshot(const QJsonObject &snap) {
         m_playbackTimer.start();
     else if (!m_playing && m_playbackTimer.isActive())
         m_playbackTimer.stop();
+    updatePlaybackTimerInterval();
 
     if (qIdx != m_queueIndex) {
         m_queueIndex = qIdx;
@@ -259,7 +277,13 @@ void Backend::applySnapshot(const QJsonObject &snap) {
     }
 
     // Telemetry (position + spectrum + VU)
+    const bool posChanged = (posMs != m_lastEmittedPosMs);
+    const qint64 posSec = posMs / 1000;
+    const bool secChanged = (posSec != m_lastEmittedPosSec);
     m_positionMs = posMs;
+    m_lastEmittedPosMs = posMs;
+    m_lastEmittedPosSec = posSec;
+
     const QJsonArray specArr = snap.value(QStringLiteral("spectrum")).toArray();
     if (specArr.size() == 32) {
         for (int i = 0; i < 32; ++i)
@@ -271,7 +295,11 @@ void Backend::applySnapshot(const QJsonObject &snap) {
 
     if (playbackDirty)
         emit playbackChanged();
-    emit telemetryChanged();
+    if (posChanged)
+        emit positionChanged();
+    if (secChanged)
+        emit positionSecChanged();
+    emit spectrumChanged();
 
     if (trackChanged && !m_trackId.isEmpty() && m_trackId != m_lyricsTrackId)
         fetchLyricsForCurrent();
@@ -980,6 +1008,25 @@ void Backend::toggleVisualizerAutoCycle() {
     }
 }
 
+void Backend::setVisualizerActive(bool active) {
+    if (m_visualizerActive == active)
+        return;
+    m_visualizerActive = active;
+    updatePlaybackTimerInterval();
+    if (!m_visualizerActive) {
+        std::fill(m_spectrum.begin(), m_spectrum.end(), 0.0);
+        m_levelLeft = 0.0;
+        m_levelRight = 0.0;
+        emit spectrumChanged();
+    }
+}
+
+void Backend::updatePlaybackTimerInterval() {
+    const int targetMs = m_visualizerActive ? 33 : 250;
+    if (m_playbackTimer.interval() != targetMs)
+        m_playbackTimer.setInterval(targetMs);
+}
+
 void Backend::connectService(const QString &service, const QVariantMap &params) {
     clearError();
     m_plexPollTimer.stop();
@@ -1067,11 +1114,15 @@ void Backend::pollPlexPin() {
 void Backend::fetchLyricsForCurrent() {
     if (m_currentTrackMap.isEmpty()) {
         m_lyricsLines.clear();
+        m_lyricsTimestamps.clear();
         m_lyricsSynced = false;
         m_lyricsSource.clear();
+        const bool idxChanged = (m_activeLyricsIndex != -1);
         m_activeLyricsIndex = -1;
         m_lyricsTrackId.clear();
         emit lyricsChanged();
+        if (idxChanged)
+            emit activeLyricsIndexChanged();
         return;
     }
     const QString wantedId = m_trackId;
@@ -1084,16 +1135,29 @@ void Backend::fetchLyricsForCurrent() {
                      return;
                  if (!res.value(QStringLiteral("ok")).toBool()) {
                      m_lyricsLines.clear();
+                     m_lyricsTimestamps.clear();
                      m_lyricsSynced = false;
                      m_lyricsSource.clear();
+                     const bool idxChanged = (m_activeLyricsIndex != -1);
                      m_activeLyricsIndex = -1;
                      emit lyricsChanged();
+                     if (idxChanged)
+                         emit activeLyricsIndexChanged();
                      return;
                  }
                  const QJsonObject data = res.value(QStringLiteral("data")).toObject();
                  m_lyricsSynced = data.value(QStringLiteral("synced")).toBool();
                  m_lyricsSource = data.value(QStringLiteral("source")).toString();
                  m_lyricsLines = data.value(QStringLiteral("lines")).toArray().toVariantList();
+                 m_lyricsTimestamps.clear();
+                 m_lyricsTimestamps.reserve(m_lyricsLines.size());
+                 for (const QVariant &v : m_lyricsLines) {
+                     const QVariantMap row = v.toMap();
+                     m_lyricsTimestamps.append(
+                         row.contains(QStringLiteral("time_ms"))
+                             ? row.value(QStringLiteral("time_ms")).toLongLong()
+                             : std::numeric_limits<qint64>::max());
+                 }
                  m_activeLyricsIndex = -1;
                  updateActiveLyricsLine();
                  emit lyricsChanged();
@@ -1102,19 +1166,19 @@ void Backend::fetchLyricsForCurrent() {
 }
 
 void Backend::updateActiveLyricsLine() {
-    if (!m_lyricsSynced || m_lyricsLines.isEmpty()) {
-        m_activeLyricsIndex = -1;
-        return;
-    }
     int best = -1;
-    for (int i = 0; i < m_lyricsLines.size(); ++i) {
-        const QVariantMap row = m_lyricsLines[i].toMap();
-        if (row.contains(QStringLiteral("time_ms")) && row.value(QStringLiteral("time_ms")).toLongLong() <= m_positionMs)
-            best = i;
-        else
-            break;
+    if (m_lyricsSynced && !m_lyricsTimestamps.isEmpty()) {
+        for (int i = 0; i < m_lyricsTimestamps.size(); ++i) {
+            if (m_lyricsTimestamps[i] <= m_positionMs)
+                best = i;
+            else
+                break;
+        }
     }
-    m_activeLyricsIndex = best;
+    if (best != m_activeLyricsIndex) {
+        m_activeLyricsIndex = best;
+        emit activeLyricsIndexChanged();
+    }
 }
 
 QString Backend::formatDuration(qint64 ms) const {

@@ -47,6 +47,11 @@ ApplicationWindow {
     }
     readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
                                           && !win.typing && !win.miniMode && !helpPopup.opened
+    readonly property bool visualizerAnimating: backend.playing
+                                                && (win.ambientActive
+                                                    || (!win.miniMode && win.effectiveDrawerOpen && win.drawerTab === 0))
+    onVisualizerAnimatingChanged: backend.setVisualizerActive(visualizerAnimating)
+    Component.onCompleted: backend.setVisualizerActive(visualizerAnimating)
 
     function toggleDrawer() {
         if (narrowWindow) {
@@ -2160,7 +2165,7 @@ ApplicationWindow {
                             Layout.preferredWidth: 40
                             font.pixelSize: 11
                             color: theme.colors.muted || theme.foreground
-                            text: backend.formatDuration(backend.positionMs)
+                            text: backend.formattedPosition
                         }
 
                         Slider {
@@ -2178,7 +2183,7 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignRight
                             font.pixelSize: 11
                             color: theme.colors.muted || theme.foreground
-                            text: backend.formatDuration(backend.durationMs)
+                            text: backend.formattedDuration
                         }
                     }
                 }

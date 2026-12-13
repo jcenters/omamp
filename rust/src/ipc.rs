@@ -55,7 +55,7 @@ impl IpcServer {
                         thread::spawn(move || handle_client(stream, h));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(40));
+                        thread::sleep(Duration::from_millis(120));
                     }
                     Err(_) => break,
                 }
