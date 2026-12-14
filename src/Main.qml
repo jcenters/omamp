@@ -47,6 +47,7 @@ ApplicationWindow {
     }
     readonly property bool ambientActive: (ambientManualPinned || ambientAutoActive)
                                           && !win.typing && !win.miniMode && !helpPopup.opened
+    readonly property bool balamKeyboardActive: win.ambientActive && (((win.visualizerStyle % 9) + 9) % 9) === 8
     readonly property bool visualizerAnimating: backend.playing
                                                 && (win.ambientActive
                                                     || (!win.miniMode && win.effectiveDrawerOpen && win.drawerTab === 0))
@@ -167,27 +168,27 @@ ApplicationWindow {
 
     // cliamp-compatible keyboard shortcuts (single-key bindings pause while typing).
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePlay() }
-    Shortcut { sequence: "s"; enabled: !win.typing; onActivated: backend.stop() }
+    Shortcut { sequence: "s"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.stop() }
     Shortcut { sequence: ">"; enabled: !win.typing; onActivated: backend.nextTrack() }
     Shortcut { sequence: "."; enabled: !win.typing; onActivated: backend.nextTrack() }
     Shortcut { sequence: "<"; enabled: !win.typing; onActivated: backend.prevTrack() }
     Shortcut { sequence: ","; enabled: !win.typing; onActivated: backend.prevTrack() }
-    Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: backend.seekRelativeMs(-5000) }
-    Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: backend.seekRelativeMs(5000) }
+    Shortcut { sequence: "Left"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.seekRelativeMs(-5000) }
+    Shortcut { sequence: "Right"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.seekRelativeMs(5000) }
     Shortcut { sequence: "Shift+Left"; enabled: !win.typing; onActivated: backend.seekRelativeMs(-30000) }
     Shortcut { sequence: "Shift+Right"; enabled: !win.typing; onActivated: backend.seekRelativeMs(30000) }
-    Shortcut { sequence: "+"; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
-    Shortcut { sequence: "="; enabled: !win.typing; onActivated: backend.adjustVolume(0.05) }
-    Shortcut { sequence: "-"; enabled: !win.typing; onActivated: backend.adjustVolume(-0.05) }
+    Shortcut { sequence: "+"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.adjustVolume(0.05) }
+    Shortcut { sequence: "="; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.adjustVolume(0.05) }
+    Shortcut { sequence: "-"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.adjustVolume(-0.05) }
     Shortcut { sequence: "m"; enabled: !win.typing; onActivated: backend.toggleMute() }
-    Shortcut { sequence: "z"; enabled: !win.typing; onActivated: backend.toggleShuffle() }
-    Shortcut { sequence: "r"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
+    Shortcut { sequence: "z"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.toggleShuffle() }
+    Shortcut { sequence: "r"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.cycleRepeat() }
 
-    // Navigation & track list (cliamp vim/arrow navigation)
+    // Vim & arrow track list navigation
     Shortcut { sequence: "j"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(1) } }
-    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(1) } }
+    Shortcut { sequence: "Down"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(1) } }
     Shortcut { sequence: "k"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-1) } }
-    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-1) } }
+    Shortcut { sequence: "Up"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: { if (win.ambientActive) win.dismissAmbient(); win.moveTrackCursor(-1) } }
     Shortcut { sequence: "g"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
     Shortcut { sequence: "Home"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = 0; trackList.positionViewAtBeginning() } }
     Shortcut { sequence: "Shift+G"; enabled: !win.typing && trackList.count > 0; onActivated: { if (win.ambientActive) win.dismissAmbient(); trackList.scrollVelocity = 0; trackList.currentIndex = trackList.count - 1; trackList.positionViewAtEnd() } }
@@ -205,8 +206,8 @@ ApplicationWindow {
     Shortcut { sequence: "a"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: backend.enqueueTrack(backend.tracks[trackList.currentIndex]) }
     Shortcut { sequence: "Shift+A"; enabled: !win.typing; onActivated: win.openDrawerTab(3) }
     Shortcut { sequence: "w"; enabled: !win.typing && trackList.currentIndex >= 0 && trackList.currentIndex < backend.tracks.length; onActivated: { win.pendingTrackForPlaylist = backend.tracks[trackList.currentIndex]; addToPlaylistPopup.open() } }
-    Shortcut { sequence: "x"; enabled: !win.typing && backend.activePlaylistId !== "" && trackList.currentIndex >= 0; onActivated: backend.removeTrackFromPlaylist(backend.activePlaylistId, trackList.currentIndex) }
-    Shortcut { sequence: "o"; enabled: !win.typing; onActivated: backend.chooseLocalFolder() }
+    Shortcut { sequence: "x"; enabled: !win.typing && !win.balamKeyboardActive && backend.activePlaylistId !== "" && trackList.currentIndex >= 0; onActivated: backend.removeTrackFromPlaylist(backend.activePlaylistId, trackList.currentIndex) }
+    Shortcut { sequence: "o"; enabled: !win.typing && !win.balamKeyboardActive; onActivated: backend.chooseLocalFolder() }
     Shortcut { sequence: "e"; enabled: !win.typing; onActivated: { win.openDrawerTab(2); backend.cycleEqPreset(1) } }
     Shortcut { sequence: "Alt+E"; enabled: !win.typing; onActivated: { win.openDrawerTab(2); backend.cycleEqPreset(-1) } }
     Shortcut { sequence: "y"; enabled: !win.typing; onActivated: { if (win.effectiveDrawerOpen && win.drawerTab === 1) win.drawerTab = 0; else win.openDrawerTab(1) } }
@@ -221,6 +222,7 @@ ApplicationWindow {
     Shortcut { sequence: "6"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(5) }
     Shortcut { sequence: "7"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(6) }
     Shortcut { sequence: "8"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(7) }
+    Shortcut { sequence: "9"; enabled: win.ambientActive; onActivated: backend.setVisualizerStyle(8) }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleDrawer() }
     Shortcut { sequence: "Ctrl+M"; onActivated: win.miniMode = !win.miniMode }
 
@@ -1753,6 +1755,7 @@ ApplicationWindow {
                                         Layout.fillHeight: true
                                         Layout.minimumHeight: 88
                                         styleIndex: win.visualizerStyle
+                                        windowFocused: win.active
                                         paused: win.ambientActive || !win.effectiveDrawerOpen || win.drawerTab !== 0
                                         onStyleClicked: backend.cycleVisualizer(1)
                                     }
@@ -2227,6 +2230,7 @@ ApplicationWindow {
         // Full-window unified LED dot-matrix idle display when pointer leaves window (or Shift+V)
         AmbientVisualizer {
             active: win.ambientActive
+            windowFocused: win.active
             styleIndex: win.visualizerStyle
             onCycleStyleRequested: function(delta) { backend.cycleVisualizer(delta) }
             onDismissRequested: {
@@ -2493,7 +2497,8 @@ ApplicationWindow {
             visualizer: { title: qsTr("Visualizer"), rows: [
                 { keys: "v", action: qsTr("Next visualizer") },
                 { keys: "Shift+V", action: qsTr("Full-screen visualizer") },
-                { keys: "1 – 8", action: qsTr("Pick a visualizer while full screen") },
+                { keys: "1 – 9", action: qsTr("Pick a visualizer while full screen") },
+                { keys: "Balam + Pad", action: qsTr("Arrows/Sticks steer, Z/X/C or A/B/X FX, [/] Bank, -/= Effect, 0 Secret Bank 10, S/Y Symmetry") },
                 { keys: "Alt+V", action: qsTr("Cycle visualizers automatically") },
                 { keys: "Super+Alt+V", action: qsTr("Next visualizer from any window (Hyprland binding)") },
                 { keys: "Super+Alt+Shift+V", action: qsTr("Previous visualizer from any window (Hyprland binding)") }

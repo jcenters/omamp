@@ -25,9 +25,11 @@
 
 #include "backend.h"
 #include "dotmatrixdisplay.h"
+#include "gamepadcontroller.h"
 #include "mpris.h"
 #include "omamp_ffi.h"
 #include "theme.h"
+#include "balamdisplay.h"
 #include "translator.h"
 
 namespace {
@@ -145,6 +147,7 @@ int main(int argc, char *argv[]) {
     omarchyFont.setStyleHint(QFont::Monospace);
     app.setFont(omarchyFont);
     DotMatrixDisplay::registerQmlType();
+    BalamDisplay::registerQmlType();
 
     Translator translator;
     app.installTranslator(&translator);
@@ -188,6 +191,7 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     QObject::connect(&theme, &Theme::changed, &app, refreshWindowIcon);
+    GamepadController gamepad;
     Backend backend({}, !lookMode, !lookMode);
     std::unique_ptr<MprisService> mpris;
     if (!lookMode)
@@ -202,6 +206,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
     engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+    engine.rootContext()->setContextProperty(QStringLiteral("gamepad"), &gamepad);
     engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
     if (engine.rootObjects().isEmpty())
         return 1;

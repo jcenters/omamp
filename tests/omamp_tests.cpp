@@ -16,8 +16,14 @@
 #include "backend.h"
 #include "mpris.h"
 #include "dotmatrixdisplay.h"
+#include "gamepadcontroller.h"
 #include "theme.h"
 #include "translator.h"
+#include "balamdisplay.h"
+#include "balam_banks.h"
+#ifdef __linux__
+#include <linux/input.h>
+#endif
 
 namespace {
 
@@ -175,6 +181,7 @@ private slots:
     void initTestCase() {
         QQuickStyle::setStyle("Material");
         DotMatrixDisplay::registerQmlType();
+        BalamDisplay::registerQmlType();
     }
 
     void mprisLoopWritesAreAbsolute() {
@@ -472,10 +479,12 @@ private slots:
         backend.openPlaylist(plId);
         QCOMPARE(backend.tracks().size(), 5);
 
+        GamepadController gamepad;
         QQmlApplicationEngine engine;
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("gamepad", &gamepad);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -542,9 +551,11 @@ private slots:
             for (const auto &error : errors)
                 warnings << error.toString();
         });
+        GamepadController gamepad;
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("gamepad", &gamepad);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -583,6 +594,88 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void balamRendersAllBanksAndColors() {
+        // Pure-math chroma-intensity -> RGBA checks: black at intensity 0, yellow at (15,15,255).
+        QCOMPARE(BalamDisplay::chromaToRgba(0x0000), 0xFF000000u);
+        QCOMPARE(BalamDisplay::chromaToRgba(0xFFFF), 0xFF00FFFFu);
+
+        BalamDisplay balam;
+        QVariantList spec;
+        for (int i = 0; i < 32; ++i)
+            spec.append(0.65);
+        balam.setPlaying(true);
+        balam.setSpectrum(spec);
+        balam.setLevelLeft(0.7);
+        balam.setLevelRight(0.7);
+        balam.setPadX(0.5);
+        balam.setPadY(-0.3);
+        balam.setButtonA(true);
+        balam.setButtonB(true);
+        balam.setButtonC(true);
+
+        // Step across all 10 banks x 9 effects (including Secret Bank 10).
+        for (int b = 1; b <= balam::kBankCount; ++b) {
+            balam.setBank(b);
+            for (int e = 1; e <= balam::kEffectsPerBank; ++e) {
+                balam.setEffect(e);
+                balam.stepFrame(1.0f / 60.0f);
+                const QImage &img = balam.frameImage();
+                QCOMPARE(img.width(), BalamDisplay::kWidth);
+                QCOMPARE(img.height(), BalamDisplay::kHeight);
+                QVERIFY(!img.isNull());
+            }
+        }
+        balam.setBank(10);
+        balam.setEffect(5);
+        QCOMPARE(balam.presetCode(), QStringLiteral("SECRET 10-5"));
+        balam.cycleSymmetry();
+        QCOMPARE(balam.symmetryLabel(), QStringLiteral("OFF"));
+        balam.resetOverrides();
+        QCOMPARE(balam.symmetryLabel(), QStringLiteral("AUTO"));
+    }
+
+    void gamepadMapsSticksButtonsAndTriggersToBalam() {
+        QCOMPARE(GamepadController::normalizeAxis(0, -32768, 32767, 0.15), 0.0);
+        QVERIFY(GamepadController::normalizeAxis(32767, -32768, 32767, 0.15) > 0.99);
+        QVERIFY(GamepadController::normalizeAxis(-32768, -32768, 32767, 0.15) < -0.99);
+
+#ifdef __linux__
+        GamepadController pad;
+        QSignalSpy nextFx(&pad, &GamepadController::nextEffectRequested);
+        QSignalSpy prevFx(&pad, &GamepadController::prevEffectRequested);
+        QSignalSpy nextBank(&pad, &GamepadController::nextBankRequested);
+        QSignalSpy prevBank(&pad, &GamepadController::prevBankRequested);
+        QSignalSpy sym(&pad, &GamepadController::cycleSymmetryRequested);
+        QSignalSpy hud(&pad, &GamepadController::toggleHudRequested);
+
+        pad.injectTestEvent(EV_ABS, ABS_X, 32767);
+        pad.injectTestEvent(EV_ABS, ABS_Y, -32768);
+        QVERIFY(pad.leftX() > 0.95);
+        QVERIFY(pad.leftY() < -0.95);
+
+        pad.injectTestEvent(EV_KEY, BTN_SOUTH, 1);
+        pad.injectTestEvent(EV_KEY, BTN_EAST, 1);
+        pad.injectTestEvent(EV_KEY, BTN_WEST, 1);
+        QVERIFY(pad.buttonA() && pad.buttonB() && pad.buttonC());
+        pad.injectTestEvent(EV_KEY, BTN_SOUTH, 0);
+        QVERIFY(!pad.buttonA());
+
+        pad.injectTestEvent(EV_KEY, BTN_TR, 1);
+        pad.injectTestEvent(EV_KEY, BTN_TL, 1);
+        pad.injectTestEvent(EV_ABS, ABS_RZ, 240);
+        pad.injectTestEvent(EV_ABS, ABS_Z, 240);
+        pad.injectTestEvent(EV_KEY, BTN_NORTH, 1);
+        pad.injectTestEvent(EV_KEY, BTN_START, 1);
+
+        QCOMPARE(nextFx.count(), 1);
+        QCOMPARE(prevFx.count(), 1);
+        QCOMPARE(nextBank.count(), 1);
+        QCOMPARE(prevBank.count(), 1);
+        QCOMPARE(sym.count(), 1);
+        QCOMPARE(hud.count(), 1);
+#endif
     }
 };
 

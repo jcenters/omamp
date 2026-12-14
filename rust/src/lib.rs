@@ -312,10 +312,10 @@ fn dispatch_op(
             Ok(json!({ "raised": true }))
         }
         "visualizer" => {
-            const MODE_COUNT: i32 = 8;
-            const MODE_NAMES: [&str; 8] = [
+            const MODE_COUNT: i32 = 9;
+            const MODE_NAMES: [&str; 9] = [
                 "spectrum", "reactor", "terrain", "plasma",
-                "galaxy", "waveform", "sparks", "cascade",
+                "galaxy", "waveform", "sparks", "cascade", "balam",
             ];
             let mut st = state.lock().unwrap();
             let action = req["action"].as_str().unwrap_or("next").to_lowercase();

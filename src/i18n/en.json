@@ -129,10 +129,14 @@
   "Try a different search term.": "Try a different search term.",
   "Username": "Username",
   "Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.": "Uses your signed-in browser session (with automatic GNOME Keyring / KWallet support) to load your playlists and stream via yt-dlp.",
+  "Balam": "Balam",
   "Visualizer": "Visualizer",
   "Volume up or down": "Volume up or down",
   "Waveform": "Waveform",
   "Window": "Window",
+  "Arrows/Sticks steer, Z/X/C or A/B/X FX, [/] Bank, -/= Effect, 0 Secret Bank 10, S/Y Symmetry": "Arrows/Sticks steer, Z/X/C or A/B/X FX, [/] Bank, -/= Effect, 0 Secret Bank 10, S/Y Symmetry",
+  "KEYS: Arrows Steer  Z/X/C FX  [/] Bank  -/= Effect  0 Secret  S Sym  P Freeze  O HUD": "KEYS: Arrows Steer  Z/X/C FX  [/] Bank  -/= Effect  0 Secret  S Sym  P Freeze  O HUD",
+  "PAD: %1  |  LB/RB Effect  LT/RT Bank  Y Sym  A/B/X FX  Sticks Warp": "PAD: %1  |  LB/RB Effect  LT/RT Bank  Y Sym  A/B/X FX  Sticks Warp",
   "X-Plex-Token": "X-Plex-Token",
   "yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)": "yt-dlp browser spec (e.g. chrome+gnomekeyring:Default)"
 }
