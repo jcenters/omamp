@@ -592,6 +592,10 @@ void DotMatrixDisplay::rebuildBackgroundImage() {
     const int ih = std::max(1, m_imgH);
 
     m_bgImage = QImage(iw, ih, QImage::Format_RGBA8888);
+    if (m_bgImage.isNull()) {
+        m_frameImage = {};
+        return;
+    }
     const int bgr = m_bgColor.red();
     const int bgg = m_bgColor.green();
     const int bgb = m_bgColor.blue();
@@ -611,7 +615,9 @@ void DotMatrixDisplay::rebuildBackgroundImage() {
     const int wellR = std::max(2, static_cast<int>(std::ceil(m_renderPitch * 0.38f)));
 
     auto *bits = reinterpret_cast<uint32_t *>(m_bgImage.bits());
-    const int stride = m_bgImage.bytesPerLine() / 4;
+    if (!bits)
+        return;
+    const auto stride = m_bgImage.bytesPerLine() / 4;
 
     for (int r = 0; r < m_rows; ++r) {
         const int cy = m_rowCenterY[static_cast<size_t>(r)];
@@ -661,14 +667,15 @@ void DotMatrixDisplay::renderFrameImage() {
         return;
 
     if (m_frameImage.size() != m_bgImage.size() || m_frameImage.format() != m_bgImage.format())
-        m_frameImage = m_bgImage.copy();
-    else
-        std::memcpy(m_frameImage.bits(), m_bgImage.constBits(), static_cast<size_t>(m_bgImage.sizeInBytes()));
+        m_frameImage = QImage(m_bgImage.size(), m_bgImage.format());
+    auto *bits = reinterpret_cast<uint32_t *>(m_frameImage.bits());
+    if (!bits)
+        return;
+    std::memcpy(bits, m_bgImage.constBits(), static_cast<size_t>(m_bgImage.sizeInBytes()));
 
     const int iw = m_frameImage.width();
     const int ih = m_frameImage.height();
-    auto *bits = reinterpret_cast<uint32_t *>(m_frameImage.bits());
-    const int stride = m_frameImage.bytesPerLine() / 4;
+    const auto stride = m_frameImage.bytesPerLine() / 4;
     const int coreLim = std::max(2, static_cast<int>(std::ceil(m_renderPitch * 0.42f)));
 
     // Pass 1: Optical radial Gaussian LED bloom (additive in dark mode, tinted shadow in light mode).

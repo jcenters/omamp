@@ -26,6 +26,10 @@ impl ServiceKind {
         }
     }
 
+    pub fn uses_private_stream(self) -> bool {
+        matches!(self, Self::Plex | Self::Jellyfin | Self::Navidrome)
+    }
+
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::Local => "Local",
@@ -83,6 +87,13 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn clear_private_locations(&mut self) {
+        if self.service.uses_private_stream() {
+            self.stream_ref.clear();
+            self.art_url.clear();
+        }
+    }
+
     pub fn make_id(service: ServiceKind, service_track_id: &str) -> String {
         format!("{}:{}", service.as_str(), service_track_id)
     }

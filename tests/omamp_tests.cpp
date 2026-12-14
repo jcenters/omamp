@@ -14,6 +14,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "mpris.h"
 #include "dotmatrixdisplay.h"
 #include "theme.h"
 #include "translator.h"
@@ -23,6 +24,19 @@ namespace {
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+bool localSong(const QString &path) {
+    // Ten seconds of mono PCM silence. Sidecar lyrics keep tests offline.
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    QDataStream out(&file);
+    out.setByteOrder(QDataStream::LittleEndian);
+    file.write("RIFF"); out << quint32(160036); file.write("WAVEfmt ");
+    out << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(16000)
+        << quint16(2) << quint16(16);
+    file.write("data"); out << quint32(160000); file.write(QByteArray(160000, 0));
+    return write(QFileInfo(path).absolutePath() + "/" + QFileInfo(path).completeBaseName() + ".lrc", "[00:00.00]test");
 }
 
 int lines(const QString &path) {
@@ -163,6 +177,90 @@ private slots:
         DotMatrixDisplay::registerQmlType();
     }
 
+    void mprisLoopWritesAreAbsolute() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("omamp.db"), false, false);
+        MprisService service(&backend);
+        auto *player = service.findChild<MprisPlayerAdaptor *>();
+        QVERIFY(player);
+        for (const auto &mode : QStringList{"Track", "Track", "Playlist", "None"}) {
+            player->setLoopStatus(mode);
+            QTRY_COMPARE(player->loopStatus(), mode);
+        }
+        player->setLoopStatus("invalid");
+        QCOMPARE(player->loopStatus(), "None");
+    }
+
+    void mprisOpensFileWithoutImportingAFolder() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("test song.wav");
+        QVERIFY(localSong(path));
+        Backend backend(dir.filePath("omamp.db"), false, false);
+        MprisService service(&backend);
+        auto *player = service.findChild<MprisPlayerAdaptor *>();
+        QVERIFY(player);
+        player->OpenUri(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.trackTitle(), "test song", 1500);
+        QVERIFY(backend.localFolders().isEmpty());
+        player->Pause();
+        QTRY_VERIFY(!backend.playing());
+        const auto id = player->metadata().value("mpris:trackid").value<QDBusObjectPath>();
+        player->SetPosition(id, 2000000);
+        QTRY_COMPARE(backend.positionMs(), 2000);
+        player->SetPosition(QDBusObjectPath("/stale"), 7000000);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.positionMs(), 2000);
+        QCOMPARE(service.findChild<MprisRootAdaptor *>()->supportedUriSchemes(), QStringList{"file"});
+        player->OpenUri(QUrl::fromLocalFile(dir.path()).toString());
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.localFolders().isEmpty());
+    }
+
+    void playbackStopDoesNotOvertakeQueuedPlay() {
+        QTemporaryDir dir;
+        auto path = dir.filePath("first.wav");
+        QVERIFY(localSong(path));
+        Backend backend(dir.filePath("omamp.db"), false, false);
+        backend.addLocalFolder(dir.path());
+        QTRY_COMPARE(backend.tracks().size(), 1);
+        backend.playTrackIndex(0);
+        backend.stop();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.trackTitle(), "first");
+        QVERIFY(!backend.playing());
+    }
+
+    void naturalAdvanceReportsFailure() {
+        QTemporaryDir dir;
+        const auto first = dir.filePath("a.wav"), second = dir.filePath("z.wav");
+        QVERIFY(localSong(first));
+        QVERIFY(localSong(second));
+        Backend backend(dir.filePath("omamp.db"), false, false);
+        backend.addLocalFolder(dir.path());
+        QTRY_COMPARE(backend.tracks().size(), 2);
+        QVERIFY(QFile::remove(second));
+        backend.playTrackIndex(0);
+        QTRY_COMPARE(backend.trackTitle(), "a");
+        backend.seekMs(9900);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.lastError().contains("Local file not found"), 2000);
+        QTRY_VERIFY(!backend.playing());
+    }
+
+    void destructionDrainsAcceptedFolderImports() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("omamp.db");
+        {
+            Backend backend(path, false, false);
+            for (int i = 0; i < 8; ++i) {
+                const auto folder = dir.filePath(QString::number(i));
+                QVERIFY(QDir().mkpath(folder));
+                backend.addLocalFolder(folder);
+            }
+        }
+        Backend reopened(path, false, false);
+        QCOMPARE(reopened.localFolders().size(), 8);
+    }
+
     void rustCoreScaffoldsAllSevenServices() {
         QTemporaryDir dir;
         Backend backend(dir.filePath("omamp.db"), false, false);
@@ -224,6 +322,15 @@ private slots:
         QCOMPARE(theme.accentForeground(), QColor("black"));
         QVERIFY(!theme.light());
         QCOMPARE(theme.radius(), 0);
+    }
+
+    void lightModeWithoutColorsUsesFallbacks() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("theme"));
+        QVERIFY(write(dir.filePath("theme/colors.toml"), "mode = 'light'\n"));
+        Theme theme(dir.path());
+        QVERIFY(theme.light());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
     }
 
     void themeReadsThePalette() {

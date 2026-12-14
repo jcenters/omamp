@@ -46,7 +46,7 @@ public:
     bool hasTrackList() const { return false; }
     QString identity() const { return QStringLiteral("Omamp"); }
     QString desktopEntry() const { return QStringLiteral("omamp"); }
-    QStringList supportedUriSchemes() const { return {QStringLiteral("file"), QStringLiteral("http"), QStringLiteral("https")}; }
+    QStringList supportedUriSchemes() const { return {QStringLiteral("file")}; }
     QStringList supportedMimeTypes() const {
         return {QStringLiteral("audio/mpeg"), QStringLiteral("audio/flac"), QStringLiteral("audio/ogg"),
                 QStringLiteral("audio/mp4"), QStringLiteral("audio/wav")};

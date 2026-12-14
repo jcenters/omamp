@@ -3,7 +3,8 @@
 
 #include <QDBusConnection>
 #include <QDBusMessage>
-#include <QRegularExpression>
+#include <QUrl>
+#include <QFileInfo>
 
 namespace {
 constexpr auto kServiceName = "org.mpris.MediaPlayer2.omamp";
@@ -78,26 +79,30 @@ QString MprisPlayerAdaptor::loopStatus() const {
     return QStringLiteral("None");
 }
 
-void MprisPlayerAdaptor::setLoopStatus(const QString &) { m_backend->cycleRepeat(); }
+void MprisPlayerAdaptor::setLoopStatus(const QString &status) {
+    if (status == "Track") m_backend->setRepeatMode("one");
+    else if (status == "Playlist") m_backend->setRepeatMode("all");
+    else if (status == "None") m_backend->setRepeatMode("off");
+}
 bool MprisPlayerAdaptor::shuffle() const { return m_backend->shuffle(); }
 void MprisPlayerAdaptor::setShuffle(bool enabled) {
-    if (m_backend->shuffle() != enabled)
-        m_backend->toggleShuffle();
+    m_backend->setShuffle(enabled);
 }
 
 QVariantMap MprisPlayerAdaptor::metadata() const {
     QVariantMap m;
     if (!m_backend->hasTrack())
         return m;
-    QString cleanId = m_backend->trackId();
-    cleanId.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
+    const QString cleanId = QString::fromLatin1(m_backend->trackId().toUtf8().toHex());
     m.insert(QStringLiteral("mpris:trackid"),
              QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/omamp/track/") + cleanId)));
     m.insert(QStringLiteral("mpris:length"), static_cast<qlonglong>(m_backend->durationMs() * 1000));
     m.insert(QStringLiteral("xesam:title"), m_backend->trackTitle());
     m.insert(QStringLiteral("xesam:artist"), QStringList{m_backend->trackArtist()});
     m.insert(QStringLiteral("xesam:album"), m_backend->trackAlbum());
-    if (!m_backend->trackArtUrl().isEmpty())
+    const QUrl art(m_backend->trackArtUrl());
+    if (art.isLocalFile() && art.authority().isEmpty() && QFileInfo(art.toLocalFile()).isAbsolute()
+        && !art.hasQuery() && !art.hasFragment())
         m.insert(QStringLiteral("mpris:artUrl"), m_backend->trackArtUrl());
     m.insert(QStringLiteral("omamp:service"), m_backend->trackService());
     return m;
@@ -118,11 +123,15 @@ void MprisPlayerAdaptor::Seek(qlonglong offsetUs) {
     m_backend->seekMs(m_backend->positionMs() + offsetUs / 1000);
 }
 
-void MprisPlayerAdaptor::SetPosition(const QDBusObjectPath &, qlonglong positionUs) {
-    m_backend->seekMs(positionUs / 1000);
+void MprisPlayerAdaptor::SetPosition(const QDBusObjectPath &id, qlonglong positionUs) {
+    if (!m_backend->hasTrack() || positionUs < 0 ||
+        id != metadata().value("mpris:trackid").value<QDBusObjectPath>()) return;
+    m_backend->seekTrackMs(m_backend->trackId(), positionUs / 1000);
 }
 
 void MprisPlayerAdaptor::OpenUri(const QString &uri) {
-    if (!uri.isEmpty())
-        m_backend->addLocalFolder(uri);
+    const QUrl url(uri, QUrl::StrictMode);
+    if (url.isValid() && url.isLocalFile() && url.authority().isEmpty()
+        && !url.hasQuery() && !url.hasFragment())
+        m_backend->openLocalFile(url.toLocalFile());
 }

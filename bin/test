@@ -1,8 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run both Rust core unit tests and Qt offscreen tests.
+# Run core, desktop, and offline integration tests. On Arch the system Python
+# has the same PyGObject and yt-dlp packages as the packaged application.
+python="${OMAMP_TEST_PYTHON:-/usr/bin/python3}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-PATH="$HOME/.cargo/bin:$PATH" cargo test --manifest-path "$root/rust/Cargo.toml"
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked --manifest-path "$root/rust/Cargo.toml"
 "$root/bin/build"
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
+"$python" "$root/tests/test_ui_guards.py"
+"$python" "$root/tests/test_ui_startup.py"
+"$python" "$root/tests/test_ui_portal.py"
+"$python" "$root/rust/tests/test_ytm_cookie_scope.py"

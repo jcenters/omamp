@@ -24,12 +24,14 @@ set(RUST_LIB "${RUST_TARGET_DIR}/release/libomamp_core.a")
 
 file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/rust/Cargo.toml"
-  "${CMAKE_SOURCE_DIR}/rust/src/*.rs")
+  "${CMAKE_SOURCE_DIR}/rust/Cargo.lock"
+  "${CMAKE_SOURCE_DIR}/rust/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/rust/src/*.py")
 
 add_custom_command(
   OUTPUT "${RUST_LIB}"
   COMMAND "${CMAKE_COMMAND}" -E env "PATH=$ENV{HOME}/.cargo/bin:$ENV{PATH}"
-          "${CARGO_EXECUTABLE}" build --release
+          "${CARGO_EXECUTABLE}" build --release --locked
           --manifest-path "${CMAKE_SOURCE_DIR}/rust/Cargo.toml"
           --target-dir "${RUST_TARGET_DIR}"
   DEPENDS ${RUST_SOURCES}

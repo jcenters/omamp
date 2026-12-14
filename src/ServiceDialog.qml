@@ -110,6 +110,7 @@ Dialog {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 color: theme.colors.red || theme.accent
+                textFormat: Text.PlainText
                 text: root.dialogError
             }
         }
@@ -160,6 +161,7 @@ Dialog {
 
                     Label {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: modelData
                         elide: Text.ElideMiddle
                         font.pixelSize: 12
@@ -236,6 +238,7 @@ Dialog {
                 elide: Text.ElideRight
                 font.pixelSize: 12
                 color: theme.accent
+                textFormat: Text.PlainText
                 text: qsTr("PIN: %1 — approve in browser").arg(backend.plexPinCode)
             }
 

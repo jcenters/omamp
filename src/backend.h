@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
+#include <QThreadPool>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
@@ -168,6 +169,10 @@ public:
     Q_INVOKABLE void setBalance(double value);
     Q_INVOKABLE void toggleShuffle();
     Q_INVOKABLE void cycleRepeat();
+    void openLocalFile(const QString &path);
+    void seekTrackMs(const QString &id, qint64 ms);
+    void setShuffle(bool enabled);
+    void setRepeatMode(const QString &mode);
 
     // Queue & library actions
     Q_INVOKABLE void playTrackIndex(int index);
@@ -253,7 +258,9 @@ private:
 
     QJsonObject runSync(const QJsonObject &cmd);
     void runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone,
-                  bool surfaceErrors = true);
+                  bool surfaceErrors = true, QThreadPool *pool = nullptr);
+    void playbackSetting(const QJsonObject &cmd);
+    void playback(const QJsonObject &cmd, bool queueChanged = false);
     void applySnapshot(const QJsonObject &snap);
     void reloadLibrary();
     void reloadPlaylists();
@@ -268,6 +275,9 @@ private:
     static void onIpcNotify(void *ctx);
 
     std::shared_ptr<CoreHolder> m_core;
+    QThreadPool m_workers;
+    QThreadPool m_transport;
+    int m_pendingTransport = 0;
     PortalFilePicker m_picker;
     QTimer m_playbackTimer;
     QTimer m_plexPollTimer;

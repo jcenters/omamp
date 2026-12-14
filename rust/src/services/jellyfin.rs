@@ -7,26 +7,32 @@ use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 const CLIENT_NAME: &str = "Omamp";
 const CLIENT_VERSION: &str = "0.1.0";
 
+#[cfg(test)]
+mod credential_regression {
+    use super::*;
+    #[test]
+    fn unicode_error_text() {
+        let msg = "界".repeat(39) + "🙂tail";
+        let resp = ureq::Response::new(500, "Error", &msg).unwrap();
+        let text = format_ureq_err("fixture", ureq::Error::Status(500, resp));
+        assert!(text.starts_with("fixture: HTTP 500"));
+    }
+    #[test]
+    fn public_track_has_no_private_locations() {
+        let item = json!({"Id":"7","ImageTags":{"Primary":"art"}});
+        let track = map_item(&item).unwrap();
+        assert!(track.stream_ref.is_empty() && track.art_url.is_empty());
+        assert_eq!(track.service_track_id, "7");
+    }
+    #[test]
+    fn http_requires_explicit_scheme() {
+        assert_eq!(clean_base("music.test:8080").unwrap(), "https://music.test:8080");
+        assert_eq!(clean_base("http://music.test:8080").unwrap(), "http://music.test:8080");
+    }
+}
+
 fn clean_base(url: &str) -> Result<String, String> {
-    let mut s = url.trim().to_string();
-    if s.is_empty() {
-        return Err("Jellyfin server URL is required (e.g. http://192.168.1.101:8096)".into());
-    }
-    if let Some((before_hash, _)) = s.split_once('#') {
-        s = before_hash.to_string();
-    }
-    if let Some((before_q, _)) = s.split_once('?') {
-        s = before_q.to_string();
-    }
-    if !s.starts_with("http://") && !s.starts_with("https://") {
-        s = format!("http://{s}");
-    }
-    // Strip common browser UI suffixes copied from the address bar (/web, /web/index.html, etc.).
-    let lower = s.to_ascii_lowercase();
-    if let Some(pos) = lower.find("/web") {
-        s.truncate(pos);
-    }
-    Ok(s.trim_end_matches('/').to_string())
+    super::provider_base(url, ServiceKind::Jellyfin)
 }
 
 fn auth_header(token: Option<&str>, device_id: &str) -> String {
@@ -41,6 +47,7 @@ fn auth_header(token: Option<&str>, device_id: &str) -> String {
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout(Duration::from_secs(15))
         .build()
 }
@@ -62,7 +69,7 @@ fn format_ureq_err(prefix: &str, err: ureq::Error) -> String {
             if detail.is_empty() {
                 format!("{prefix}: HTTP {code}")
             } else {
-                format!("{prefix}: HTTP {code} ({})", &detail[..detail.len().min(120)])
+                format!("{prefix}: HTTP {code} ({})", detail.chars().take(120).collect::<String>())
             }
         }
         ureq::Error::Transport(t) => format!("{prefix}: could not reach server ({t})"),
@@ -190,9 +197,10 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
 }
 
 fn query_items(cfg: &ServiceConfig, search_term: &str, limit: usize) -> Result<Vec<Track>, String> {
-    let base = cfg.server_url.trim_end_matches('/');
+    let base = clean_base(&cfg.server_url)?;
     let device_id = cfg.extra["device_id"].as_str().unwrap_or("omamp");
     let user_id = cfg.extra["user_id"].as_str().unwrap_or("");
+    if !user_id.is_empty() { super::browse_id(user_id)?; }
     let path = if user_id.is_empty() {
         format!("{base}/Items")
     } else {
@@ -220,7 +228,7 @@ fn query_items(cfg: &ServiceConfig, search_term: &str, limit: usize) -> Result<V
 
     Ok(items
         .iter()
-        .filter_map(|item| map_item(cfg, item))
+        .filter_map(|item| map_item(item))
         .collect())
 }
 
@@ -229,9 +237,10 @@ pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<B
     if q.is_empty() {
         return Vec::new();
     }
-    let base = cfg.server_url.trim_end_matches('/');
+    let Ok(base) = clean_base(&cfg.server_url) else { return Vec::new(); };
     let device_id = cfg.extra["device_id"].as_str().unwrap_or("omamp");
     let user_id = cfg.extra["user_id"].as_str().unwrap_or("");
+    if !user_id.is_empty() && super::browse_id(user_id).is_err() { return Vec::new(); }
     let path = if user_id.is_empty() {
         format!("{base}/Items")
     } else {
@@ -269,14 +278,7 @@ pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<B
             } else {
                 "Jellyfin playlist".to_string()
             };
-            let art_url = if item["ImageTags"]["Primary"].is_string() {
-                format!(
-                    "{base}/Items/{id}/Images/Primary?fillWidth=400&quality=90&api_key={}",
-                    urlencoding::encode(&cfg.token)
-                )
-            } else {
-                String::new()
-            };
+            let art_url = String::new();
             Some(BrowseCard {
                 kind: "playlist".to_string(),
                 service: "jellyfin".to_string(),
@@ -293,13 +295,15 @@ pub fn browse_playlist(
     cfg: &ServiceConfig,
     playlist_id: &str,
 ) -> Result<(String, String, String, Vec<Track>), String> {
-    let base = cfg.server_url.trim_end_matches('/');
+    let base = clean_base(&cfg.server_url)?;
+    let playlist_id = super::browse_id(playlist_id)?;
     let device_id = cfg.extra["device_id"].as_str().unwrap_or("omamp");
     let user_id = cfg.extra["user_id"].as_str().unwrap_or("");
+    if !user_id.is_empty() { super::browse_id(user_id)?; }
     let auth = auth_header(Some(&cfg.token), device_id);
 
     let mut title = String::from("Playlist");
-    let mut art_url = String::new();
+    let art_url = String::new();
     if !user_id.is_empty() {
         if let Ok(meta_resp) = http_agent()
             .get(&format!("{base}/Users/{user_id}/Items/{playlist_id}"))
@@ -311,12 +315,6 @@ pub fn browse_playlist(
             if let Ok(meta) = meta_resp.into_json::<Value>() {
                 if let Some(name) = meta["Name"].as_str() {
                     title = name.to_string();
-                }
-                if meta["ImageTags"]["Primary"].is_string() {
-                    art_url = format!(
-                        "{base}/Items/{playlist_id}/Images/Primary?fillWidth=400&quality=90&api_key={}",
-                        urlencoding::encode(&cfg.token)
-                    );
                 }
             }
         }
@@ -337,12 +335,12 @@ pub fn browse_playlist(
         .map_err(|e| format_ureq_err("Jellyfin playlist fetch failed", e))?;
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let items = body["Items"].as_array().cloned().unwrap_or_default();
-    let tracks: Vec<Track> = items.iter().filter_map(|item| map_item(cfg, item)).collect();
+    let tracks: Vec<Track> = items.iter().filter_map(|item| map_item(item)).collect();
     let subtitle = format!("{} tracks", tracks.len());
     Ok((title, subtitle, art_url, tracks))
 }
 
-fn map_item(cfg: &ServiceConfig, item: &Value) -> Option<Track> {
+fn map_item(item: &Value) -> Option<Track> {
     let id = item["Id"].as_str()?.to_string();
     let title = item["Name"].as_str().unwrap_or("Untitled").to_string();
     let artist = item["Artists"]
@@ -372,31 +370,6 @@ fn map_item(cfg: &ServiceConfig, item: &Value) -> Option<Track> {
         .unwrap_or("STREAM")
         .to_ascii_uppercase();
 
-    let base = cfg.server_url.trim_end_matches('/');
-    let art_id = item["AlbumId"]
-        .as_str()
-        .filter(|_| item["AlbumPrimaryImageTag"].is_string())
-        .or_else(|| {
-            if item["ImageTags"]["Primary"].is_string() {
-                Some(id.as_str())
-            } else {
-                None
-            }
-        });
-    let art_url = art_id
-        .map(|aid| {
-            format!(
-                "{base}/Items/{aid}/Images/Primary?fillWidth=400&quality=90&api_key={}",
-                urlencoding::encode(&cfg.token)
-            )
-        })
-        .unwrap_or_default();
-
-    let stream_ref = format!(
-        "{base}/Audio/{id}/stream?static=true&api_key={}",
-        urlencoding::encode(&cfg.token)
-    );
-
     Some(Track {
         id: Track::make_id(ServiceKind::Jellyfin, &id),
         service: ServiceKind::Jellyfin,
@@ -407,8 +380,8 @@ fn map_item(cfg: &ServiceConfig, item: &Value) -> Option<Track> {
         duration_ms,
         track_number,
         year,
-        art_url,
-        stream_ref,
+        art_url: String::new(),
+        stream_ref: String::new(),
         bitrate_kbps,
         sample_rate_hz: None,
         format,

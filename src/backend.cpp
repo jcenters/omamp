@@ -5,12 +5,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
-#include <QPointer>
+
 #include <QSet>
 #include <QUrl>
 #include <cmath>
 #include <limits>
-#include <thread>
+
 
 namespace {
 
@@ -38,6 +38,8 @@ Backend::CoreHolder::~CoreHolder() {
 
 Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObject *parent)
     : QObject(parent), m_picker(this) {
+    m_transport.setMaxThreadCount(1);
+    m_workers.setMaxThreadCount(4);
     m_spectrum.reserve(32);
     for (int i = 0; i < 32; ++i)
         m_spectrum.append(0.0);
@@ -55,12 +57,16 @@ Backend::Backend(const QString &dbPath, bool enableAudio, bool enableIpc, QObjec
     // slowing to 4Hz (250ms) when visualizers are hidden/inactive.
     updatePlaybackTimerInterval();
     connect(&m_playbackTimer, &QTimer::timeout, this, [this] {
-        if (!m_core || !m_core->raw)
+        if (!m_core || !m_core->raw || m_pendingTransport)
             return;
         OmampTelemetry tel{};
         if (!omamp_poll_telemetry(m_core->raw, &tel))
             return;
-        if (tel.track_ended || tel.playing != m_playing) {
+        if (tel.track_ended) {
+            playback({{"op", "advance_ended"}, {"track_id", m_trackId}});
+            return;
+        }
+        if (tel.playing != m_playing) {
             refreshFromCore();
             return;
         }
@@ -118,6 +124,8 @@ Backend::~Backend() {
     m_searchDebounceTimer.stop();
     if (m_core && m_core->raw)
         omamp_set_ipc_callback(m_core->raw, nullptr, nullptr);
+    m_workers.waitForDone();
+    m_transport.waitForDone();
 }
 
 void Backend::onIpcNotify(void *ctx) {
@@ -132,34 +140,61 @@ QJsonObject Backend::runSync(const QJsonObject &cmd) {
 }
 
 void Backend::runAsync(const QJsonObject &cmd, std::function<void(const QJsonObject &)> onDone,
-                       bool surfaceErrors) {
+                       bool surfaceErrors, QThreadPool *pool) {
     if (!m_core || !m_core->raw)
         return;
     setBusy(1);
     std::shared_ptr<CoreHolder> coreRef = m_core;
-    QPointer<Backend> guard(this);
-    std::thread([coreRef, cmd, guard, surfaceErrors, onDone = std::move(onDone)]() mutable {
+    (pool ? pool : &m_workers)->start([this, coreRef, cmd, surfaceErrors, onDone = std::move(onDone)]() mutable {
         const QJsonObject reply = callRust(coreRef->raw, cmd);
         QMetaObject::invokeMethod(
-            guard.data(),
-            [guard, reply, surfaceErrors, onDone = std::move(onDone)]() mutable {
-                if (!guard)
-                    return;
-                guard->setBusy(-1);
+            this,
+            [this, reply, surfaceErrors, onDone = std::move(onDone)]() mutable {
+                setBusy(-1);
                 if (surfaceErrors && !reply.value(QStringLiteral("ok")).toBool()) {
                     const QString err = reply.value(QStringLiteral("error")).toString();
                     if (!err.isEmpty()) {
-                        guard->m_statusMessage = err;
-                        guard->m_lastError = err;
-                        emit guard->statusChanged();
-                        emit guard->errorChanged();
+                        m_statusMessage = err;
+                        m_lastError = err;
+                        emit statusChanged();
+                        emit errorChanged();
                     }
                 }
                 if (onDone)
                     onDone(reply);
             },
             Qt::QueuedConnection);
-    }).detach();
+    });
+}
+
+// Preserve immediate slider/button feedback when the transport is idle. A setting
+// submitted behind a pending play/seek must use the same FIFO as that action.
+void Backend::playbackSetting(const QJsonObject &cmd) {
+    if (m_pendingTransport) {
+        playback(cmd);
+        return;
+    }
+    const auto reply = runSync(cmd);
+    if (reply.value("ok").toBool()) applySnapshot(reply.value("data").toObject());
+}
+
+void Backend::playback(const QJsonObject &cmd, bool queueChanged) {
+    if (!m_core || !m_core->raw) return;
+    ++m_pendingTransport;
+    runAsync(cmd, [this, queueChanged, enqueued = cmd.value("op") == "enqueue_track"](const QJsonObject &reply) {
+        --m_pendingTransport;
+        if (reply.value("ok").toBool()) {
+            const auto data = reply.value("data").toObject();
+            if (data.contains("playing")) applySnapshot(data);
+            if (queueChanged) reloadQueue();
+            if (enqueued) {
+                m_statusMessage = tr("Added to queue");
+                emit statusChanged();
+            }
+        } else {
+            refreshFromCore();
+        }
+    }, true, &m_transport);
 }
 
 void Backend::setBusy(int delta) {
@@ -241,8 +276,14 @@ void Backend::applySnapshot(const QJsonObject &snap) {
 
     if (m_playing && !m_playbackTimer.isActive())
         m_playbackTimer.start();
-    else if (!m_playing && m_playbackTimer.isActive())
-        m_playbackTimer.stop();
+    else if (!m_playing && !m_pendingTransport) {
+        // An unrelated snapshot may observe EOF before the next timer tick.
+        OmampTelemetry tel{};
+        if (hasTrack() && omamp_poll_telemetry(m_core->raw, &tel) && tel.track_ended)
+            playback({{"op", "advance_ended"}, {"track_id", m_trackId}});
+        else
+            m_playbackTimer.stop();
+    }
     updatePlaybackTimerInterval();
 
     if (qIdx != m_queueIndex) {
@@ -383,49 +424,30 @@ void Backend::reloadQueue() {
     }
 }
 
-void Backend::togglePlay() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("toggle")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::togglePlay() { playback({{"op", "toggle"}}); }
 
-void Backend::play() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("play")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::play() { playback({{"op", "play"}}); }
 
-void Backend::pause() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("pause")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::pause() { playback({{"op", "pause"}}); }
 
-void Backend::stop() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("stop")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::stop() { playback({{"op", "stop"}}); }
 
-void Backend::nextTrack() {
-    runAsync({{QStringLiteral("op"), QStringLiteral("next")}}, [this](const QJsonObject &res) {
-        if (res.value(QStringLiteral("ok")).toBool())
-            applySnapshot(res.value(QStringLiteral("data")).toObject());
-    });
-}
+void Backend::nextTrack() { playback({{"op", "next"}}); }
 
-void Backend::prevTrack() {
-    runAsync({{QStringLiteral("op"), QStringLiteral("prev")}}, [this](const QJsonObject &res) {
-        if (res.value(QStringLiteral("ok")).toBool())
-            applySnapshot(res.value(QStringLiteral("data")).toObject());
-    });
-}
+void Backend::prevTrack() { playback({{"op", "prev"}}); }
 
 void Backend::seekMs(qint64 ms) {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("seek")},
-                                     {QStringLiteral("position_ms"), static_cast<double>(std::max<qint64>(0, ms))}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
+    seekTrackMs({}, ms);
+}
+
+void Backend::seekTrackMs(const QString &id, qint64 ms) {
+    QJsonObject cmd{{"op", "seek"}, {"position_ms", std::max<qint64>(0, ms)}};
+    if (!id.isEmpty()) cmd.insert("track_id", id);
+    playback(cmd);
+}
+
+void Backend::openLocalFile(const QString &path) {
+    playback({{"op", "play_local_file"}, {"path", path}}, true);
 }
 
 void Backend::seekRelativeMs(qint64 deltaMs) {
@@ -442,9 +464,7 @@ void Backend::prefetchTrack(const QVariantMap &track) {
     std::shared_ptr<CoreHolder> coreRef = m_core;
     const QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("prefetch_track")},
                           {QStringLiteral("track"), QJsonObject::fromVariantMap(track)}};
-    std::thread([coreRef, cmd]() {
-        callRust(coreRef->raw, cmd);
-    }).detach();
+    m_workers.start([coreRef, cmd]() { callRust(coreRef->raw, cmd); });
 }
 
 void Backend::cycleEqPreset(int delta) {
@@ -461,41 +481,28 @@ void Backend::cycleEqPreset(int delta) {
 }
 
 void Backend::setVolume(double value) {
-    const double clamped = std::clamp(value, 0.0, 1.0);
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("volume")},
-                                     {QStringLiteral("value"), clamped}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
+    playbackSetting({{"op", "volume"}, {"value", std::clamp(value, 0.0, 1.0)}});
 }
 
 void Backend::adjustVolume(double delta) {
     setVolume(m_volume + delta);
 }
 
-void Backend::toggleMute() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("mute")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::toggleMute() { playbackSetting({{"op", "mute"}}); }
 
 void Backend::setBalance(double value) {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("balance")},
-                                     {QStringLiteral("value"), std::clamp(value, -1.0, 1.0)}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
+    playbackSetting({{"op", "balance"}, {"value", std::clamp(value, -1.0, 1.0)}});
 }
 
-void Backend::toggleShuffle() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("shuffle")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
+void Backend::toggleShuffle() { playbackSetting({{"op", "shuffle"}}); }
+
+void Backend::setShuffle(bool enabled) { playbackSetting({{"op", "shuffle"}, {"enabled", enabled}}); }
+
+void Backend::setRepeatMode(const QString &mode) {
+    playbackSetting({{"op", "repeat"}, {"mode", mode}});
 }
 
-void Backend::cycleRepeat() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("repeat")}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-}
+void Backend::cycleRepeat() { playbackSetting({{"op", "repeat"}}); }
 
 void Backend::playTrackIndex(int index) {
     if (index < 0 || index >= m_tracks.size())
@@ -506,45 +513,23 @@ void Backend::playTrackIndex(int index) {
     const QJsonObject cmd{{QStringLiteral("op"), QStringLiteral("set_queue_and_play")},
                           {QStringLiteral("tracks"), arr},
                           {QStringLiteral("index"), index}};
-    runAsync(cmd, [this](const QJsonObject &res) {
-        if (res.value(QStringLiteral("ok")).toBool()) {
-            applySnapshot(res.value(QStringLiteral("data")).toObject());
-            reloadQueue();
-        }
-    });
+    playback(cmd, true);
 }
 
 void Backend::playQueueIndex(int index) {
-    runAsync({{QStringLiteral("op"), QStringLiteral("play_queue_index")}, {QStringLiteral("index"), index}},
-             [this](const QJsonObject &res) {
-                 if (res.value(QStringLiteral("ok")).toBool())
-                     applySnapshot(res.value(QStringLiteral("data")).toObject());
-             });
+    playback({{"op", "play_queue_index"}, {"index", index}});
 }
 
 void Backend::enqueueTrack(const QVariantMap &track) {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("enqueue_track")},
-                                     {QStringLiteral("track"), QJsonObject::fromVariantMap(track)}});
-    if (res.value(QStringLiteral("ok")).toBool()) {
-        reloadQueue();
-        m_statusMessage = tr("Added to queue");
-        emit statusChanged();
-    }
+    playback({{"op", "enqueue_track"}, {"track", QJsonObject::fromVariantMap(track)}}, true);
 }
 
 void Backend::removeQueueIndex(int index) {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("remove_queue_index")},
-                                     {QStringLiteral("index"), index}});
-    if (res.value(QStringLiteral("ok")).toBool())
-        reloadQueue();
+    playback({{"op", "remove_queue_index"}, {"index", index}}, true);
 }
 
 void Backend::clearQueue() {
-    const QJsonObject res = runSync({{QStringLiteral("op"), QStringLiteral("clear_queue")}});
-    if (res.value(QStringLiteral("ok")).toBool()) {
-        applySnapshot(res.value(QStringLiteral("data")).toObject());
-        reloadQueue();
-    }
+    playback({{"op", "clear_queue"}}, true);
 }
 
 void Backend::selectService(const QString &service) {

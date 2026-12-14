@@ -37,10 +37,12 @@ Click the **+** (or the gear icon, once connected) next to a source in the left 
 |---|---|
 | **Local** | Click **Add folder**, or press `o`, and pick your music folder. |
 | **YouTube Music** | Sign in to YouTube Music in Chrome or Chromium first, then click **Connect**. Omamp reads that login for you, so there is nothing to paste. Your playlists appear in the sidebar. |
-| **Plex** | Click **Sign in with Plex.tv PIN**, approve the code in your browser, and Omamp finds your server. |
+| **Plex** | Click **Sign in with Plex.tv PIN**, approve the code in your browser, and Omamp looks for an HTTPS server. For an HTTP-only server on a trusted LAN, enter its full `http://` address explicitly; discovery never downgrades to HTTP. |
 | **Jellyfin** | Enter your server address, username, and password. |
 | **Navidrome** | Enter your server address, username, and password. |
 | **Spotify / SoundCloud** | Open the source and follow the prompts. |
+
+Plex, Jellyfin, and Navidrome audio is fetched inside Omamp so the decoder does not receive your server credentials. Playback can continue for the full track. The current decoder input is not directly seekable: Omamp can restart and skip forward to positions in the first five minutes, but rejects later seek targets rather than re-downloading the entire prefix. A stalled server read may take up to its read timeout to close; at most two private inputs can be open at once.
 
 Press `/` to search. Press Enter to also search the streaming service (YouTube Music shows Songs, Artists, and Albums tabs).
 

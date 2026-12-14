@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,11 +14,19 @@ use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 const YTM_ORIGIN: &str = "https://music.youtube.com";
 const YTM_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const YTM_COOKIE_HELPER: &str = include_str!("ytm_cookies.py");
+const COOKIE_TTL: Duration = Duration::from_secs(1800);
+
+#[derive(Clone)]
+struct ScopedSession {
+    cookies: HashMap<String, String>,
+    jar: String,
+    generation: u64,
+}
 
 struct CookieCache {
     spec: String,
-    cookies: HashMap<String, String>,
-    cookie_file: PathBuf,
+    session: ScopedSession,
     fetched_at: Instant,
 }
 
@@ -28,18 +35,30 @@ fn cookie_cache() -> &'static Mutex<Option<CookieCache>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn next_session_generation() -> u64 {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct StreamCacheKey {
+    spec: String,
+    target: String,
+}
+
 struct CachedStream {
     direct_ref: String,
     resolved_at: Instant,
 }
 
-fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, CachedStream>>> = OnceLock::new();
+fn stream_cache() -> &'static Mutex<HashMap<StreamCacheKey, CachedStream>> {
+    static CACHE: OnceLock<Mutex<HashMap<StreamCacheKey, CachedStream>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 struct WarmResolver {
     spec: String,
+    session_gen: u64,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -52,6 +71,21 @@ impl Drop for WarmResolver {
     }
 }
 
+fn purge_legacy_cookie_files() {
+    let mut dirs = Vec::new();
+    if let Some(rt) = dirs::runtime_dir() {
+        dirs.push(rt.join("omamp-cookies"));
+    }
+    let tmp = std::env::temp_dir().join("omamp-cookies");
+    if !dirs.contains(&tmp) {
+        dirs.push(tmp);
+    }
+    for dir in dirs {
+        let _ = fs::remove_file(dir.join(format!("ytm-{}.txt", std::process::id())));
+        let _ = fs::remove_dir(&dir);
+    }
+}
+
 pub fn shutdown_workers() {
     if let Ok(mut guard) = warm_resolver().lock() {
         *guard = None;
@@ -60,10 +94,12 @@ pub fn shutdown_workers() {
         *guard = None;
     }
     if let Ok(mut guard) = cookie_cache().lock() {
-        if let Some(entry) = guard.take() {
-            let _ = fs::remove_file(&entry.cookie_file);
-        }
+        *guard = None;
     }
+    if let Ok(mut guard) = stream_cache().lock() {
+        guard.clear();
+    }
+    purge_legacy_cookie_files();
 }
 
 fn warm_resolver() -> &'static Mutex<Option<WarmResolver>> {
@@ -75,50 +111,6 @@ fn prefetch_resolver() -> &'static Mutex<Option<WarmResolver>> {
     static WORKER: OnceLock<Mutex<Option<WarmResolver>>> = OnceLock::new();
     WORKER.get_or_init(|| Mutex::new(None))
 }
-
-const RESOLVER_SCRIPT: &str = r#"
-import sys, json, os, shutil
-ytdlp_bin = shutil.which("yt-dlp") or "/usr/bin/yt-dlp"
-sys.path.insert(0, ytdlp_bin)
-import yt_dlp
-
-cookie_file = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
-
-def make_ydl(fast):
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "format": "bestaudio[protocol=https]/bestaudio[protocol=http]/bestaudio/best",
-        "js_runtimes": {"node": {}},
-    }
-    if cookie_file and os.path.isfile(cookie_file):
-        opts["cookiefile"] = cookie_file
-    if fast:
-        opts["extractor_args"] = {"youtube": {"player_client": ["web_music"], "player_skip": ["webpage"]}}
-    return yt_dlp.YoutubeDL(opts)
-
-ydl_fast = make_ydl(True)
-ydl_fallback = make_ydl(False)
-
-for raw in sys.stdin:
-    target = raw.strip()
-    if not target:
-        continue
-    try:
-        try:
-            info = ydl_fast.extract_info(target, download=False)
-        except Exception:
-            info = ydl_fallback.extract_info(target, download=False)
-        url = info.get("url") or ""
-        hdrs = info.get("http_headers") or {}
-        hdr_str = "".join(f"{k}: {v}\r\n" for k, v in hdrs.items())
-        if url:
-            print(json.dumps({"ok": True, "url": url, "headers": hdr_str}), flush=True)
-        else:
-            print(json.dumps({"ok": False, "error": "no url"}), flush=True)
-    except Exception as e:
-        print(json.dumps({"ok": False, "error": str(e)[:200]}), flush=True)
-"#;
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -215,100 +207,80 @@ fn candidate_browser_specs(input: &str) -> Vec<String> {
     out
 }
 
-/// Uses cliamp's zero-network `yt-dlp` browser cookie export trick to extract `.youtube.com`
-/// cookies from the user's existing browser session without ever asking the user to copy cookies.
-/// Keeps a private `0600` cookie file cached for 30 minutes so the warm playback resolver never
-/// re-unlocks GNOME Keyring per song.
-fn export_youtube_cookies_from_browser(spec: &str) -> Result<(HashMap<String, String>, PathBuf), String> {
+/// Extracts YouTube Music session cookies from the user's existing browser session entirely
+/// in memory via `ytm_cookies.py` (never writing an unscoped browser cookie jar to disk).
+/// Caches the scoped session in memory for 30 minutes so warm resolvers do not re-unlock keyrings.
+fn export_youtube_cookies_from_browser(spec: &str) -> Result<ScopedSession, String> {
+    purge_legacy_cookie_files();
     if let Ok(guard) = cookie_cache().lock() {
         if let Some(entry) = guard.as_ref() {
-            if entry.spec == spec
-                && entry.cookie_file.is_file()
-                && entry.fetched_at.elapsed() < Duration::from_secs(1800)
-            {
-                return Ok((entry.cookies.clone(), entry.cookie_file.clone()));
+            if entry.spec == spec && entry.fetched_at.elapsed() < COOKIE_TTL {
+                return Ok(entry.session.clone());
             }
         }
     }
 
-    let tmp_dir = dirs::runtime_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("omamp-cookies");
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("create cookie dir: {e}"))?;
-    let cookie_file: PathBuf = tmp_dir.join(format!("ytm-{}.txt", std::process::id()));
-    fs::write(&cookie_file, "# Netscape HTTP Cookie File\n")
-        .map_err(|e| format!("prepare cookie file: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&cookie_file, fs::Permissions::from_mode(0o600));
-    }
-
-    let mut child = Command::new("yt-dlp")
-        .args([
-            "--ignore-config",
-            "--no-cache-dir",
-            "--simulate",
-            "--cookies-from-browser",
-            spec,
-            "--cookies",
-        ])
-        .arg(&cookie_file)
-        .args(["--load-info-json", "-"])
+    let mut child = Command::new("python3")
+        .args(["-u", "-c", YTM_COOKIE_HELPER, "export"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            let _ = fs::remove_file(&cookie_file);
-            format!("Failed to invoke yt-dlp: {e}")
-        })?;
+        .map_err(|e| format!("Failed to invoke Python cookie helper: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(b"[]");
+        let payload = json!({ "spec": spec }).to_string();
+        let _ = writeln!(stdin, "{payload}");
     }
-    let output = child.wait_with_output().map_err(|e| {
-        let _ = fs::remove_file(&cookie_file);
-        format!("yt-dlp cookie export failed: {e}")
-    })?;
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("yt-dlp cookie export failed: {e}"))?;
 
-    let raw = fs::read_to_string(&cookie_file).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let resp: Value = serde_json::from_str(stdout.trim())
+        .map_err(|_| format!("Could not read cookies from '{spec}'"))?;
 
-    if !output.status.success() && raw.lines().count() <= 1 {
-        let _ = fs::remove_file(&cookie_file);
-        return Err(format!("Could not read cookies from '{spec}'"));
+    if resp["ok"].as_bool() != Some(true) {
+        return Err(resp["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Could not read cookies from '{spec}'")));
     }
 
     let mut cookies = HashMap::new();
-    for line in raw.lines() {
-        if line.is_empty() || (line.starts_with('#') && !line.starts_with("#HttpOnly_")) {
-            continue;
-        }
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() >= 7 {
-            let dom = cols[0].trim_start_matches("#HttpOnly_");
-            if dom.ends_with("youtube.com") {
-                cookies.insert(cols[5].to_string(), cols[6].to_string());
+    if let Some(obj) = resp["cookies"].as_object() {
+        for (k, v) in obj {
+            if let Some(val) = v.as_str() {
+                cookies.insert(k.clone(), val.to_string());
             }
         }
     }
+    let jar = resp["jar"].as_str().unwrap_or("").to_string();
 
-    if cookies.contains_key("SAPISID") || cookies.contains_key("__Secure-3PAPISID") {
-        if let Ok(mut guard) = cookie_cache().lock() {
-            *guard = Some(CookieCache {
-                spec: spec.to_string(),
-                cookies: cookies.clone(),
-                cookie_file: cookie_file.clone(),
-                fetched_at: Instant::now(),
-            });
-        }
-        Ok((cookies, cookie_file))
-    } else {
-        let _ = fs::remove_file(&cookie_file);
-        Err(format!(
+    let has_auth = cookies.contains_key("SAPISID")
+        || cookies.contains_key("__Secure-3PAPISID")
+        || cookies.contains_key("__Secure-1PAPISID");
+
+    if !has_auth {
+        return Err(format!(
             "No signed-in YouTube Music session found in '{spec}'"
-        ))
+        ));
     }
+
+    let session = ScopedSession {
+        cookies,
+        jar,
+        generation: next_session_generation(),
+    };
+
+    if let Ok(mut guard) = cookie_cache().lock() {
+        *guard = Some(CookieCache {
+            spec: spec.to_string(),
+            session: session.clone(),
+            fetched_at: Instant::now(),
+        });
+    }
+    Ok(session)
 }
 
 fn sapisid_auth_header(cookies: &HashMap<String, String>) -> Option<String> {
@@ -388,6 +360,10 @@ pub fn connect(browser_input: &str) -> Result<ServiceConfig, String> {
         }
     }
 
+    if resolved_spec.is_empty() {
+        shutdown_workers();
+    }
+
     let (username, authenticated) = if !resolved_spec.is_empty() {
         (format!("Browser: {resolved_spec}"), true)
     } else if !browser_input.trim().is_empty() && !browser_input.trim().eq_ignore_ascii_case("auto")
@@ -418,7 +394,7 @@ fn load_cookies_for_cfg(cfg: &ServiceConfig) -> Option<HashMap<String, String>> 
         .filter(|s| !s.trim().is_empty())?;
     export_youtube_cookies_from_browser(spec)
         .ok()
-        .map(|(map, _)| map)
+        .map(|session| session.cookies)
 }
 
 /// Fetches ONLY the user's YouTube Music playlist headers (`(title, browse_id)`) in 1 fast request
@@ -757,15 +733,15 @@ pub fn prewarm(cfg: Option<&ServiceConfig>) {
         .unwrap_or("")
         .to_string();
     std::thread::spawn(move || {
-        let cookie_path = if !browser.is_empty() {
-            export_youtube_cookies_from_browser(&browser)
-                .ok()
-                .map(|(_, p)| p.to_string_lossy().to_string())
-                .unwrap_or_default()
+        let session = if !browser.is_empty() {
+            export_youtube_cookies_from_browser(&browser).ok()
         } else {
-            String::new()
+            None
         };
-        let _ = ensure_worker(warm_resolver(), &browser, &cookie_path);
+        let jar = session.as_ref().map(|s| s.jar.as_str()).unwrap_or("");
+        let gen = session.as_ref().map(|s| s.generation).unwrap_or(0);
+        let worker_spec = if session.is_some() { browser.as_str() } else { "" };
+        let _ = ensure_worker(warm_resolver(), worker_spec, gen, jar);
     });
 }
 
@@ -791,37 +767,42 @@ fn resolve_stream_inner(
         format!("{YTM_ORIGIN}/watch?v={video_id}")
     };
 
+    let browser = cfg
+        .and_then(|c| c.extra["cookies_from_browser"].as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let session = if !browser.is_empty() {
+        export_youtube_cookies_from_browser(browser).ok()
+    } else {
+        None
+    };
+    let effective_spec = if session.is_some() { browser } else { "" };
+    let cache_key = StreamCacheKey {
+        spec: effective_spec.to_string(),
+        target: target.clone(),
+    };
+
     if let Ok(cache) = stream_cache().lock() {
-        if let Some(entry) = cache.get(&target) {
+        if let Some(entry) = cache.get(&cache_key) {
             if entry.resolved_at.elapsed() < Duration::from_secs(3 * 3600) {
                 return Ok(entry.direct_ref.clone());
             }
         }
     }
 
-    let browser = cfg
-        .and_then(|c| c.extra["cookies_from_browser"].as_str())
-        .map(str::trim)
-        .unwrap_or("");
-
-    let cookie_path = if !browser.is_empty() {
-        export_youtube_cookies_from_browser(browser)
-            .ok()
-            .map(|(_, p)| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let jar = session.as_ref().map(|s| s.jar.as_str()).unwrap_or("");
+    let gen = session.as_ref().map(|s| s.generation).unwrap_or(0);
 
     let slot = if background {
         prefetch_resolver()
     } else {
         warm_resolver()
     };
-    if let Ok(direct_ref) = resolve_via_worker(slot, browser, &cookie_path, &target) {
+    if let Ok(direct_ref) = resolve_via_worker(slot, effective_spec, gen, jar, &target) {
         if let Ok(mut cache) = stream_cache().lock() {
             cache.insert(
-                target,
+                cache_key,
                 CachedStream {
                     direct_ref: direct_ref.clone(),
                     resolved_at: Instant::now(),
@@ -831,36 +812,79 @@ fn resolve_stream_inner(
         return Ok(direct_ref);
     }
 
-    if browser.is_empty() {
+    if effective_spec.is_empty() {
         Ok(format!("ytdlp://{target}"))
     } else {
-        Ok(format!("ytdlp+cookies://{browser}|{target}"))
+        Ok(format!("ytdlp+cookies://{effective_spec}|{target}"))
     }
+}
+
+/// Spawns a fallback streaming child whose cookie store contains ONLY the in-memory scoped YouTube
+/// jar — never passing `--cookies-from-browser` or writing cookies to disk.
+pub fn spawn_scoped_stream(spec: &str, target: &str) -> Result<Child, String> {
+    let jar = if spec.trim().is_empty() {
+        String::new()
+    } else {
+        export_youtube_cookies_from_browser(spec.trim())
+            .map(|s| s.jar)
+            .unwrap_or_default()
+    };
+
+    let mut child = Command::new("python3")
+        .args(["-u", "-c", YTM_COOKIE_HELPER, "stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start scoped yt-dlp stream: {e}"))?;
+
+    let init = json!({
+        "jar": jar,
+        "target": target,
+    })
+    .to_string();
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if writeln!(stdin, "{init}").is_err() || stdin.flush().is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Failed to initialize scoped yt-dlp stream".into());
+        }
+    }
+    Ok(child)
 }
 
 fn ensure_worker(
     slot: &'static Mutex<Option<WarmResolver>>,
     spec: &str,
-    cookie_path: &str,
+    session_gen: u64,
+    jar: &str,
 ) -> Result<(), String> {
     let mut guard = slot.lock().map_err(|_| "resolver lock".to_string())?;
     let needs_spawn = match guard.as_ref() {
-        Some(w) => w.spec != spec,
+        Some(w) => w.spec != spec || w.session_gen != session_gen,
         None => true,
     };
     if needs_spawn {
         *guard = None;
         let mut child = Command::new("python3")
-            .args(["-u", "-c", RESOLVER_SCRIPT, cookie_path])
+            .args(["-u", "-c", YTM_COOKIE_HELPER, "resolve"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("spawn resolver: {e}"))?;
-        let stdin = child.stdin.take().ok_or("resolver stdin")?;
+        let mut stdin = child.stdin.take().ok_or("resolver stdin")?;
+        let init = json!({ "jar": jar }).to_string();
+        if writeln!(stdin, "{init}").is_err() || stdin.flush().is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("initialize resolver stdin".into());
+        }
         let stdout = BufReader::new(child.stdout.take().ok_or("resolver stdout")?);
         *guard = Some(WarmResolver {
             spec: spec.to_string(),
+            session_gen,
             child,
             stdin,
             stdout,
@@ -872,10 +896,11 @@ fn ensure_worker(
 fn resolve_via_worker(
     slot: &'static Mutex<Option<WarmResolver>>,
     spec: &str,
-    cookie_path: &str,
+    session_gen: u64,
+    jar: &str,
     target: &str,
 ) -> Result<String, String> {
-    ensure_worker(slot, spec, cookie_path)?;
+    ensure_worker(slot, spec, session_gen, jar)?;
     let mut guard = slot.lock().map_err(|_| "resolver lock".to_string())?;
     let worker = guard.as_mut().ok_or("no worker")?;
     if writeln!(worker.stdin, "{target}").is_err() || worker.stdin.flush().is_err() {
@@ -1310,5 +1335,84 @@ fn parse_mm_ss(s: &str) -> Option<u64> {
             Some((h * 3600 + m * 60 + sec) * 1000)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+    use tempfile::tempdir;
+
+    #[test]
+    fn synthetic_browser_profile_scopes_in_memory_and_protects_lifecycle() {
+        shutdown_workers();
+        let dir = tempdir().unwrap();
+        let profile = dir.path().join("synthetic-ff");
+        fs::create_dir_all(&profile).unwrap();
+        let db_path = profile.join("cookies.sqlite");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 15;
+                 CREATE TABLE moz_cookies (
+                     host TEXT, name TEXT, value TEXT, path TEXT,
+                     expiry INTEGER, isSecure INTEGER, originAttributes TEXT
+                 );
+                 INSERT INTO moz_cookies VALUES ('.youtube.com', 'SAPISID', 'synthetic-sid', '/', 0, 1, '');
+                 INSERT INTO moz_cookies VALUES ('www.youtube.com', 'WATCH', 'synthetic-watch', '/', 0, 1, '');
+                 INSERT INTO moz_cookies VALUES ('music.youtube.com', 'ADMIN', 'synthetic-admin', '/admin', 0, 1, '');
+                 INSERT INTO moz_cookies VALUES ('example.invalid', 'UNRELATED', 'never-export', '/', 0, 1, '');
+                 INSERT INTO moz_cookies VALUES ('notyoutube.com', 'LOOKALIKE', 'never-export-2', '/', 0, 1, '');",
+            )
+            .unwrap();
+        }
+
+        let spec = format!("firefox:{}", profile.display());
+        let cfg = connect(&spec).expect("connect synthetic profile");
+        assert_eq!(cfg.extra["authenticated"], true);
+        assert_eq!(cfg.extra["cookies_from_browser"], spec);
+
+        // Verify scoped session contents in memory.
+        let session = export_youtube_cookies_from_browser(&spec).unwrap();
+        assert_eq!(session.cookies.get("SAPISID").map(String::as_str), Some("synthetic-sid"));
+        assert!(!session.cookies.contains_key("WATCH"));
+        assert!(!session.cookies.contains_key("ADMIN"));
+        assert!(!session.cookies.contains_key("UNRELATED"));
+        assert!(!session.cookies.contains_key("LOOKALIKE"));
+        assert!(session.jar.contains("SAPISID"));
+        assert!(session.jar.contains("WATCH"));
+        assert!(!session.jar.contains("ADMIN"));
+        assert!(!session.jar.contains("UNRELATED"));
+        assert!(!session.jar.contains("LOOKALIKE"));
+
+        // Verify no omamp-cookies file was written to runtime or temp directories.
+        for base in [dirs::runtime_dir(), Some(std::env::temp_dir())]
+            .into_iter()
+            .flatten()
+        {
+            let cookie_file = base
+                .join("omamp-cookies")
+                .join(format!("ytm-{}.txt", std::process::id()));
+            assert!(!cookie_file.exists(), "unexpected cookie file {}", cookie_file.display());
+        }
+
+        // Seed stream cache and verify shutdown_workers purges both cookie_cache and stream_cache.
+        stream_cache().lock().unwrap().insert(
+            StreamCacheKey {
+                spec: spec.clone(),
+                target: "https://music.youtube.com/watch?v=synthetic".into(),
+            },
+            CachedStream {
+                direct_ref: "direct-http://|https://example.invalid/audio".into(),
+                resolved_at: Instant::now(),
+            },
+        );
+        assert!(cookie_cache().lock().unwrap().is_some());
+        assert!(!stream_cache().lock().unwrap().is_empty());
+
+        shutdown_workers();
+        assert!(cookie_cache().lock().unwrap().is_none());
+        assert!(stream_cache().lock().unwrap().is_empty());
     }
 }

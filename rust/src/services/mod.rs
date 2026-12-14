@@ -2,6 +2,25 @@ pub mod jellyfin;
 pub mod local;
 pub mod navidrome;
 pub mod plex;
+
+// Plex keys and Jellyfin IDs occupy exactly one opaque URL path segment.
+fn browse_id(id: &str) -> Result<&str, String> {
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        Ok(id)
+    } else {
+        Err("Invalid provider item ID".into())
+    }
+}
+#[cfg(test)]
+#[test]
+fn provider_browse_ids_are_single_segments() {
+    for valid in ["105", "a3bb-2c10", "media_4"] { assert_eq!(browse_id(valid).unwrap(), valid); }
+    for invalid in ["", ".", "..", "a/b", "q?x", "a%2Fb"] { assert!(browse_id(invalid).is_err()); }
+}
+
+mod private_stream;
+pub use private_stream::{open_private_stream, PlaybackSource};
+use private_stream::provider_base;
 pub mod soundcloud;
 pub mod spotify;
 pub mod ytm;
@@ -112,7 +131,15 @@ pub fn service_statuses(db: &Database) -> Vec<ServiceStatus> {
         .collect()
 }
 
-pub fn resolve_playable_url(db: &Database, track: &Track) -> Result<String, String> {
+pub fn resolve_playable_url(db: &Database, track: &Track) -> Result<PlaybackSource, String> {
+    if track.service.uses_private_stream() {
+        let cfg = db.load_service_config(track.service).ok_or("Provider is not connected")?;
+        return Ok(PlaybackSource::Provider(cfg, track.service_track_id.clone()));
+    }
+    resolve_public_url(db, track).map(PlaybackSource::Public)
+}
+
+fn resolve_public_url(db: &Database, track: &Track) -> Result<String, String> {
     match track.service {
         ServiceKind::Local => {
             if Path::new(&track.stream_ref).exists() {
@@ -121,13 +148,7 @@ pub fn resolve_playable_url(db: &Database, track: &Track) -> Result<String, Stri
                 Err(format!("Local file not found: {}", track.stream_ref))
             }
         }
-        ServiceKind::Jellyfin | ServiceKind::Plex | ServiceKind::Navidrome => {
-            if track.stream_ref.starts_with("http://") || track.stream_ref.starts_with("https://") {
-                Ok(track.stream_ref.clone())
-            } else {
-                Err("Track has no valid stream URL".into())
-            }
-        }
+        ServiceKind::Jellyfin | ServiceKind::Plex | ServiceKind::Navidrome => Err("Private provider requires authorization".into()),
         ServiceKind::YouTubeMusic => {
             let cfg = db.load_service_config(ServiceKind::YouTubeMusic);
             let id = track

@@ -61,21 +61,17 @@ pub fn parse_lrc(raw: &str, source: &str) -> LyricsResult {
 }
 
 fn parse_timestamp(tag: &str) -> Option<u64> {
-    let (min_s, sec_s) = tag.split_once(':')?;
-    let mins: u64 = min_s.trim().parse().ok()?;
-    let (whole_s, frac_s) = match sec_s.split_once('.') {
-        Some((w, f)) => (w, f),
-        None => (sec_s, "0"),
+    let (min, sec) = tag.split_once(':')?;
+    let (sec, frac) = match sec.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (sec, ""),
     };
-    let secs: u64 = whole_s.trim().parse().ok()?;
-    let frac_digits = frac_s.trim();
-    let millis: u64 = match frac_digits.len() {
-        0 => 0,
-        1 => frac_digits.parse::<u64>().ok()? * 100,
-        2 => frac_digits.parse::<u64>().ok()? * 10,
-        _ => frac_digits[..3].parse::<u64>().ok()?,
-    };
-    Some((mins * 60 + secs) * 1000 + millis)
+    if min.is_empty() || sec.is_empty() || !min.bytes().chain(sec.bytes()).chain(frac.bytes()).all(|b| b.is_ascii_digit()) { return None; }
+    let secs: u64 = sec.parse().ok()?;
+    if secs >= 60 { return None; }
+    let ms = frac.bytes().take(3).zip([100, 10, 1]).map(|(b, scale)| u64::from(b - b'0') * scale).sum();
+    min.parse::<u64>().ok()?.checked_mul(60)?.checked_add(secs)?.checked_mul(1000)?.checked_add(ms)
 }
 
 /// Checks for a sidecar `.lrc` file beside a local audio file.
@@ -176,6 +172,20 @@ fn convert_lrclib(body: LrclibResponse) -> Option<LyricsResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_timestamp_fields() {
+        for tag in ["00:60", "01:02.123x", "00:30.音", "18446744073709551615:00", "00:01."] {
+            assert_eq!(parse_timestamp(tag), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn credential_regression_lrc() {
+        for bad in ["00:10.12é", "00:10.123x", "18446744073709551615:59", "00:60.3"] {
+            assert_eq!(parse_timestamp(bad), None);
+        }
+    }
 
     #[test]
     fn parses_synced_lrc_timestamps() {

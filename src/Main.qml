@@ -458,6 +458,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
+                                                textFormat: Text.PlainText
                                                 text: win.serviceLabel(modelData.service)
                                                 font.pixelSize: 13
                                                 elide: Text.ElideRight
@@ -465,6 +466,7 @@ ApplicationWindow {
 
                                             Label {
                                                 visible: modelData.track_count > 0
+                                                textFormat: Text.PlainText
                                                 text: String(modelData.track_count)
                                                 font.pixelSize: 11
                                                 color: theme.colors.muted || theme.foreground
@@ -566,6 +568,7 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
+                                                textFormat: Text.PlainText
                                                 text: modelData.name
                                                 font.pixelSize: 13
                                                 elide: Text.ElideRight
@@ -573,6 +576,7 @@ ApplicationWindow {
 
                                             Label {
                                                 visible: modelData.track_count > 0
+                                                textFormat: Text.PlainText
                                                 text: String(modelData.track_count)
                                                 font.pixelSize: 11
                                                 color: theme.colors.muted || theme.foreground
@@ -670,6 +674,7 @@ ApplicationWindow {
                                     Layout.maximumWidth: middlePane.stackedToolbar
                                                          ? Math.max(120, middlePane.width * 0.45)
                                                          : Math.max(110, middlePane.width * 0.30)
+                                    textFormat: Text.PlainText
                                     text: {
                                         if (backend.activePlaylistId !== "") {
                                             for (let i = 0; i < backend.playlists.length; ++i) {
@@ -686,6 +691,7 @@ ApplicationWindow {
 
                                 Label {
                                     visible: middlePane.width >= 380
+                                    textFormat: Text.PlainText
                                     text: qsTr("%Ln tracks", "", backend.tracks.length)
                                     font.pixelSize: 12
                                     color: theme.colors.muted || theme.foreground
@@ -875,6 +881,7 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 12
                                 color: theme.colors.red || theme.accent
+                                textFormat: Text.PlainText
                                 text: backend.lastError
                             }
 
@@ -951,6 +958,7 @@ ApplicationWindow {
 
                                 Label {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: backend.browseTitle
                                     font.pixelSize: 15
                                     font.bold: true
@@ -960,6 +968,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     visible: backend.browseSubtitle !== ""
+                                    textFormat: Text.PlainText
                                     text: backend.browseSubtitle
                                     font.pixelSize: 11
                                     color: theme.colors.muted || theme.foreground
@@ -992,6 +1001,7 @@ ApplicationWindow {
                                         Label {
                                             id: abLbl
                                             anchors.centerIn: parent
+                                            textFormat: Text.PlainText
                                             text: modelData.label
                                             font.pixelSize: 11
                                             font.bold: active
@@ -1057,6 +1067,7 @@ ApplicationWindow {
                                     Label {
                                         id: stLbl
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: modelData.label
                                         font.pixelSize: 11
                                         font.bold: active
@@ -1156,6 +1167,7 @@ ApplicationWindow {
 
                                         Label {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: modelData.title || ""
                                             font.pixelSize: 13
                                             font.bold: true
@@ -1164,6 +1176,7 @@ ApplicationWindow {
 
                                         Label {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: modelData.subtitle || ""
                                             font.pixelSize: 11
                                             color: theme.colors.dark_foreground || theme.foreground
@@ -1317,6 +1330,7 @@ ApplicationWindow {
 
                                         Label {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: modelData.title || ""
                                             font.pixelSize: 13
                                             font.bold: isCurrent
@@ -1325,6 +1339,7 @@ ApplicationWindow {
                                         }
                                         Label {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: (modelData.artist || "") + (modelData.album ? " · " + modelData.album : "")
                                             font.pixelSize: 11
                                             color: theme.colors.dark_foreground || theme.foreground
@@ -1355,6 +1370,7 @@ ApplicationWindow {
                                                 width: Math.min(implicitWidth, parent.width - 6)
                                                 horizontalAlignment: Text.AlignHCenter
                                                 elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: win.serviceLabel(modelData.service)
                                                 font.pixelSize: 10
                                                 color: win.serviceColor(modelData.service)
@@ -1371,6 +1387,7 @@ ApplicationWindow {
                                         horizontalAlignment: Text.AlignRight
                                         font.pixelSize: 10
                                         color: theme.colors.muted || theme.foreground
+                                        textFormat: Text.PlainText
                                         text: modelData.format || ""
                                     }
 
@@ -1386,6 +1403,7 @@ ApplicationWindow {
                                             verticalAlignment: Text.AlignVCenter
                                             font.pixelSize: 12
                                             color: theme.colors.dark_foreground || theme.foreground
+                                            textFormat: Text.PlainText
                                             text: backend.formatDuration(Number(modelData.duration_ms || 0))
                                         }
 
@@ -1489,6 +1507,7 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 16
                                 font.bold: true
+                                textFormat: Text.PlainText
                                 text: parent.awaitingMoreChars
                                       ? qsTr("Keep typing to search...")
                                       : parent.hasSearch && parent.hasOtherTabResults
@@ -1507,6 +1526,7 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: 12
                                 color: theme.colors.dark_foreground || theme.foreground
+                                textFormat: Text.PlainText
                                 text: parent.awaitingMoreChars
                                       ? qsTr("Results from %1 appear automatically, or press Enter now.").arg(win.serviceLabel(backend.activeService === "all" ? "ytm" : backend.activeService))
                                       : parent.hasSearch && parent.hasOtherTabResults
@@ -1613,6 +1633,7 @@ ApplicationWindow {
 
                                     Label {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: modelData.label
                                         font.pixelSize: 12
                                         font.bold: tabBtn.active
@@ -1680,6 +1701,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: backend.hasTrack ? backend.trackTitle : qsTr("Nothing playing")
                                         font.pixelSize: 16
                                         font.bold: true
@@ -1688,6 +1710,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: backend.hasTrack ? backend.trackArtist : qsTr("Pick a track or press Space")
                                         font.pixelSize: 13
                                         color: theme.colors.dark_foreground || theme.foreground
@@ -1710,6 +1733,7 @@ ApplicationWindow {
                                             Label {
                                                 id: npSvc
                                                 anchors.centerIn: parent
+                                                textFormat: Text.PlainText
                                                 text: win.serviceLabel(backend.trackService)
                                                 font.pixelSize: 10
                                                 color: win.serviceColor(backend.trackService)
@@ -1719,6 +1743,7 @@ ApplicationWindow {
                                         Label {
                                             font.pixelSize: 11
                                             color: theme.colors.muted || theme.foreground
+                                            textFormat: Text.PlainText
                                             text: backend.trackFormat + (backend.trackBitrate > 0 ? " · " + backend.trackBitrate + " kbps" : "")
                                         }
                                     }
@@ -1747,6 +1772,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             font.pixelSize: 11
                                             color: theme.colors.muted || theme.foreground
+                                            textFormat: Text.PlainText
                                             text: backend.lyricsSource !== ""
                                                   ? qsTr("Source: %1").arg(backend.lyricsSource)
                                                   : qsTr("Synced lyrics (LRCLIB / .lrc)")
@@ -1778,6 +1804,7 @@ ApplicationWindow {
                                             required property var modelData
                                             readonly property bool activeLine: index === backend.activeLyricsIndex
                                             width: ListView.view.width
+                                            textFormat: Text.PlainText
                                             text: modelData.text || ""
                                             wrapMode: Text.Wrap
                                             font.pixelSize: activeLine ? 15 : 13
@@ -1814,6 +1841,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             font.pixelSize: 12
                                             color: theme.colors.muted || theme.foreground
+                                            textFormat: Text.PlainText
                                             text: qsTr("%Ln queued", "", backend.queue.length)
                                         }
                                         Button {
@@ -1852,6 +1880,7 @@ ApplicationWindow {
                                                     spacing: 1
                                                     Label {
                                                         Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
                                                         text: modelData.title || ""
                                                         font.pixelSize: 12
                                                         font.bold: active
@@ -1860,6 +1889,7 @@ ApplicationWindow {
                                                     }
                                                     Label {
                                                         Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
                                                         text: modelData.artist || ""
                                                         font.pixelSize: 10
                                                         color: theme.colors.muted || theme.foreground
@@ -1975,6 +2005,7 @@ ApplicationWindow {
 
                                 Label {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: backend.hasTrack ? backend.trackTitle : qsTr("Omamp")
                                     font.pixelSize: 13
                                     font.bold: true
@@ -1982,6 +2013,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: backend.hasTrack ? backend.trackArtist : (backend.statusMessage || qsTr("Ready"))
                                     font.pixelSize: 11
                                     color: theme.colors.dark_foreground || theme.foreground
@@ -2165,6 +2197,7 @@ ApplicationWindow {
                             Layout.preferredWidth: 40
                             font.pixelSize: 11
                             color: theme.colors.muted || theme.foreground
+                            textFormat: Text.PlainText
                             text: backend.formattedPosition
                         }
 
@@ -2183,6 +2216,7 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignRight
                             font.pixelSize: 11
                             color: theme.colors.muted || theme.foreground
+                            textFormat: Text.PlainText
                             text: backend.formattedDuration
                         }
                     }
@@ -2379,6 +2413,7 @@ ApplicationWindow {
 
                         Label {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: modelData.name
                             font.pixelSize: 13
                             elide: Text.ElideRight
@@ -2386,6 +2421,7 @@ ApplicationWindow {
 
                         Label {
                             visible: Number(modelData.track_count || 0) > 0
+                            textFormat: Text.PlainText
                             text: String(modelData.track_count)
                             font.pixelSize: 11
                             color: theme.colors.muted || theme.foreground
@@ -2496,6 +2532,7 @@ ApplicationWindow {
                     Label {
                         Layout.preferredWidth: 144
                         Layout.alignment: Qt.AlignTop
+                        textFormat: Text.PlainText
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true
@@ -2505,6 +2542,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
+                        textFormat: Text.PlainText
                         text: modelData.action
                         wrapMode: Text.WordWrap
                     }

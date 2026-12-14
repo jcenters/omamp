@@ -22,7 +22,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             git base-devel cmake dbus rust sqlite alsa-lib \
             qt6-base qt6-declarative qt6-svg qt6-wayland \
-            ttf-jetbrains-mono-nerd
+            ttf-jetbrains-mono-nerd python-gobject yt-dlp
 
       - uses: actions/checkout@v4
 

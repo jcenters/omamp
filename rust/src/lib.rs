@@ -42,7 +42,7 @@ struct EngineState {
     repeat: RepeatMode,
     eq: EqSettings,
     status_message: String,
-    active_source_url: Option<String>,
+    active_source_url: Option<services::PlaybackSource>,
     raise_requested: bool,
     library_dirty: bool,
     visualizer_style: i32,
@@ -139,10 +139,6 @@ impl OmampCore {
 }
 
 fn build_snapshot(state: &Arc<Mutex<EngineState>>, audio: &Arc<AudioEngine>) -> PlayerSnapshot {
-    // Handle natural track completion cleanly.
-    if audio.take_track_ended() {
-        let _ = advance_track(state, audio, 1, true);
-    }
 
     let st = state.lock().unwrap();
     let current = st
@@ -232,6 +228,7 @@ fn advance_track(
     let next_idx = {
         let st = state.lock().unwrap();
         if st.queue.is_empty() {
+            drop(st); // build_snapshot acquires the same mutex.
             return Ok(build_snapshot(state, audio));
         }
         let cur = st.queue_index.unwrap_or(0);
@@ -387,6 +384,18 @@ fn dispatch_op(
             audio.stop();
             Ok(serde_json::to_value(build_snapshot(state, audio)).unwrap())
         }
+        "advance_ended" => {
+            let still_current = {
+                let st = state.lock().unwrap();
+                st.queue_index.and_then(|i| st.queue.get(i)).map(|t| t.id.as_str()) == req["track_id"].as_str()
+            };
+            let snap = if still_current && !audio.is_playing() {
+                advance_track(state, audio, 1, true)?
+            } else {
+                build_snapshot(state, audio)
+            };
+            Ok(serde_json::to_value(snap).unwrap())
+        }
         "next" => {
             let snap = advance_track(state, audio, 1, false)?;
             Ok(serde_json::to_value(snap).unwrap())
@@ -406,6 +415,11 @@ fn dispatch_op(
             let ms = req["position_ms"].as_u64().unwrap_or(0);
             let active = {
                 let st = state.lock().unwrap();
+                let id = st.queue_index.and_then(|i| st.queue.get(i)).map(|t| t.id.as_str());
+                if req["track_id"].as_str().is_some_and(|expected| Some(expected) != id) {
+                    drop(st);
+                    return Ok(serde_json::to_value(build_snapshot(state, audio)).unwrap());
+                }
                 (st.queue_index, st.active_source_url.clone())
             };
             if let (Some(_idx), Some(url)) = active {
@@ -472,9 +486,19 @@ fn dispatch_op(
             audio.update_eq(&eq);
             Ok(serde_json::to_value(build_snapshot(state, audio)).unwrap())
         }
+        "play_local_file" => {
+            let path = Path::new(req["path"].as_str().unwrap_or(""));
+            if !path.is_absolute() || !path.is_file() || !services::local::is_audio_file(path) {
+                return Err("Expected a local audio file".into());
+            }
+            let cache = state.lock().unwrap().cover_cache_dir.clone();
+            let track = services::local::read_track(path, &cache).ok_or("Cannot read audio file")?;
+            dispatch_op(state, audio, "set_queue_and_play", &json!({ "tracks": [track], "index": 0 }))
+        }
         "set_queue_and_play" => {
-            let tracks: Vec<Track> = serde_json::from_value(req["tracks"].clone())
+            let mut tracks: Vec<Track> = serde_json::from_value(req["tracks"].clone())
                 .map_err(|e| format!("invalid tracks: {e}"))?;
+            tracks.iter_mut().for_each(Track::clear_private_locations);
             let index = req["index"].as_u64().unwrap_or(0) as usize;
             {
                 let mut st = state.lock().unwrap();
@@ -496,10 +520,11 @@ fn dispatch_op(
             Ok(serde_json::to_value(snap).unwrap())
         }
         "enqueue_track" => {
-            let track: Track = serde_json::from_value(req["track"].clone())
+            let mut track: Track = serde_json::from_value(req["track"].clone())
                 .map_err(|e| format!("invalid track: {e}"))?;
             let mut st = state.lock().unwrap();
             let _ = st.db.upsert_playlist_only_tracks(std::slice::from_ref(&track));
+            track.clear_private_locations();
             st.queue.push(track);
             let queue = st.queue.clone();
             drop(st);
@@ -632,12 +657,17 @@ fn dispatch_op(
             };
 
             state.lock().unwrap().db.save_service_config(&cfg)?;
+            if service == ServiceKind::Spotify && cfg.token.is_empty() {
+                let mut st = state.lock().unwrap();
+                st.status_message = "Spotify configured — an access token is needed to sync".into();
+                return Ok(json!({ "synced": 0, "services": services::service_statuses(&st.db) }));
+            }
             // Immediately load library for server-backed and authenticated services.
             let synced = match service {
                 ServiceKind::Jellyfin => services::jellyfin::fetch_library(&cfg, 500)?,
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 500)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 500)?,
-                ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50).unwrap_or_default(),
+                ServiceKind::Spotify => services::spotify::fetch_library(&cfg)?,
                 ServiceKind::YouTubeMusic => {
                     let headers = services::ytm::fetch_playlist_headers(&cfg)?;
                     let mut st = state.lock().unwrap();
@@ -685,9 +715,17 @@ fn dispatch_op(
             let svc_name = req["service"].as_str().unwrap_or("");
             let service = ServiceKind::from_str_loose(svc_name)
                 .ok_or_else(|| format!("Unknown service: {svc_name}"))?;
+            if service == ServiceKind::YouTubeMusic {
+                services::ytm::shutdown_workers();
+            }
             let mut st = state.lock().unwrap();
             st.db.delete_service_config(service)?;
             st.db.replace_service_tracks(service, &[])?;
+            if service == ServiceKind::YouTubeMusic && st.active_source_url.as_ref().is_some_and(|src| {
+                matches!(src, services::PlaybackSource::Public(u) if u.starts_with("ytdlp+cookies://") || u.starts_with("direct-http://"))
+            }) {
+                st.active_source_url = None;
+            }
             let statuses = services::service_statuses(&st.db);
             Ok(json!({ "services": statuses }))
         }
@@ -715,7 +753,7 @@ fn dispatch_op(
                 ServiceKind::Jellyfin => services::jellyfin::fetch_library(&cfg, 1000)?,
                 ServiceKind::Plex => services::plex::fetch_library(&cfg, 1000)?,
                 ServiceKind::Navidrome => services::navidrome::fetch_library(&cfg, 1000)?,
-                ServiceKind::Spotify => services::spotify::fetch_library(&cfg, 50)?,
+                ServiceKind::Spotify => services::spotify::fetch_library(&cfg)?,
                 ServiceKind::YouTubeMusic => {
                     let headers = services::ytm::fetch_playlist_headers(&cfg)?;
                     let mut st = state.lock().unwrap();
@@ -1096,7 +1134,7 @@ pub struct OmampTelemetry {
 }
 
 /// Zero-allocation, zero-JSON fast path called on the 30fps playback timer.
-/// Never touches the SQLite/state mutex unless a track naturally ended.
+/// Reports completion only; never resolves a source or touches the state mutex.
 #[no_mangle]
 pub unsafe extern "C" fn omamp_poll_telemetry(
     ptr: *mut OmampCore,
@@ -1107,9 +1145,6 @@ pub unsafe extern "C" fn omamp_poll_telemetry(
     }
     let core = &*ptr;
     let ended = core.audio.take_track_ended();
-    if ended {
-        let _ = advance_track(&core.state, &core.audio, 1, true);
-    }
     let (spec, l, r) = core.audio.telemetry();
     let mut arr = [0.0_f32; 32];
     for (dst, src) in arr.iter_mut().zip(spec.iter()) {
@@ -1137,6 +1172,64 @@ pub unsafe extern "C" fn omamp_string_free(s: *mut c_char) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn empty_queue_navigation_returns_without_blocking() {
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let dir = tempdir().unwrap();
+            let core = OmampCore::new(Some(dir.path().join("test.db")), false, false).unwrap();
+            for op in ["next", "prev"] {
+                let reply: Value = serde_json::from_str(&core.handle_command(&json!({"op": op}).to_string())).unwrap();
+                assert_eq!(reply["ok"], true);
+                assert!(reply["data"]["current_track"].is_null());
+            }
+            done.send(()).unwrap();
+        });
+        result.recv_timeout(std::time::Duration::from_secs(3)).expect("empty queue navigation blocked");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn pending_spotify_connection_and_refresh_preserve_library() {
+        let dir = tempdir().unwrap();
+        let core = OmampCore::new(Some(dir.path().join("fixture.db")), false, false).unwrap();
+        let track = Track {
+            id: "spotify:old".into(), service: ServiceKind::Spotify, service_track_id: "old".into(),
+            title: "old".into(), artist: String::new(), album: String::new(), duration_ms: 0,
+            track_number: None, year: None, art_url: String::new(), stream_ref: String::new(),
+            bitrate_kbps: None, sample_rate_hz: None, format: String::new(),
+        };
+        core.state.lock().unwrap().db.upsert_tracks(&[track]).unwrap();
+        let connect: Value = serde_json::from_str(&core.handle_command(
+            r#"{"op":"connect_service","service":"spotify","client_id":"fixture"}"#)).unwrap();
+        assert_eq!(connect["ok"], true);
+        let count = || core.state.lock().unwrap().db.query_tracks(Some(ServiceKind::Spotify), "").len();
+        assert_eq!(count(), 1);
+        let refresh: Value = serde_json::from_str(&core.handle_command(
+            r#"{"op":"sync_service","service":"spotify"}"#)).unwrap();
+        assert_eq!(refresh["ok"], false);
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn public_replies_strip_legacy_provider_urls() {
+        let dir = tempdir().unwrap();
+        let core = OmampCore::new(Some(dir.path().join("fixture.db")), false, false).unwrap();
+        for service in ["plex", "jellyfin", "navidrome"] {
+            let track = json!({"service": service, "id":format!("{service}:7"), "service_track_id":"7", "title":"fixture", "artist":"", "album":"", "format":"", "duration_ms":0, "stream_ref":"http://fixture.invalid/?token=synthetic-token", "art_url":"http://fixture.invalid/art?token=synthetic-token"});
+            for cmd in [json!({"op":"enqueue_track", "track":track}), json!({"op":"get_queue"}), json!({"op":"status"}), json!({"op":"query_tracks"})] {
+                if cmd["op"] == "status" {
+                    let mut st = core.state.lock().unwrap();
+                    st.queue_index = st.queue.len().checked_sub(1);
+                }
+                let reply = core.handle_command(&cmd.to_string());
+                let data: Value = serde_json::from_str(&reply).unwrap();
+                assert_eq!(data["ok"], true, "{reply}");
+                assert!(!reply.contains("synthetic-token"));
+            }
+        }
+    }
 
     #[test]
     fn engine_manages_queue_eq_and_playlists() {

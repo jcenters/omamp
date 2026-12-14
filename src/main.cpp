@@ -21,6 +21,7 @@
 #include <QUrl>
 #include <cstdio>
 #include <memory>
+#include <optional>
 
 #include "backend.h"
 #include "dotmatrixdisplay.h"
@@ -92,15 +93,22 @@ QJsonObject sendIpcJson(const QJsonObject &req) {
     return QJsonDocument::fromJson(bytes).object();
 }
 
-bool tryHandOffToExistingInstance(const QStringList &paths) {
+// No value means no instance answered; never replay a partial import.
+std::optional<int> tryHandOffToExistingInstance(const QStringList &paths) {
     const QJsonObject raised = sendIpcJson({{QStringLiteral("op"), QStringLiteral("raise")}});
     if (!raised.value(QStringLiteral("ok")).toBool())
-        return false;
+        return std::nullopt;
+    int status = 0;
     for (const QString &p : paths) {
-        sendIpcJson({{QStringLiteral("op"), QStringLiteral("add_local_folder")},
-                     {QStringLiteral("path"), p}});
+        const auto reply = sendIpcJson({{QStringLiteral("op"), QStringLiteral("add_local_folder")},
+                                        {QStringLiteral("path"), p}});
+        if (!reply.value(QStringLiteral("ok")).toBool()) {
+            std::fprintf(stderr, "Could not import %s: %s\n", qPrintable(p),
+                         qPrintable(reply.value(QStringLiteral("error")).toString(QStringLiteral("no valid reply"))));
+            status = 1;
+        }
     }
-    return true;
+    return status;
 }
 
 } // namespace
@@ -151,27 +159,30 @@ int main(int argc, char *argv[]) {
 
     std::unique_ptr<QLockFile> lockFile;
     if (!lookMode) {
-        if (tryHandOffToExistingInstance(initialPaths))
-            return 0;
+        if (const auto status = tryHandOffToExistingInstance(initialPaths))
+            return *status;
 
-        QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-        if (runtimeDir.isEmpty())
-            runtimeDir = QDir::tempPath();
+        const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtimeDir.isEmpty()) {
+            std::fprintf(stderr, "No private runtime directory available for the instance lock\n");
+            return 1;
+        }
         lockFile = std::make_unique<QLockFile>(runtimeDir + QStringLiteral("/omamp.lock"));
         lockFile->setStaleLockTime(0);
-
-        if (!lockFile->tryLock(500)) {
-            for (int attempt = 0; attempt < 8; ++attempt) {
-                QThread::msleep(150);
-                if (tryHandOffToExistingInstance(initialPaths))
-                    return 0;
+        // tryLock recovers dead owners. Never force-remove a live owner's lock.
+        for (int attempt = 0; !lockFile->tryLock(0); ++attempt) {
+            if (lockFile->error() != QLockFile::LockFailedError) {
+                std::fprintf(stderr, "Cannot create Omamp instance lock in %s (error %d)\n",
+                             qPrintable(runtimeDir), int(lockFile->error()));
+                return 1;
             }
-            if (lockFile->removeStaleLockFile() && lockFile->tryLock(100)) {
-                // Recovered stale lock file after crash.
-            } else {
-                std::fprintf(stderr, "Omamp is already running\n");
-                return 0;
+            if (const auto status = tryHandOffToExistingInstance(initialPaths))
+                return *status;
+            if (attempt == 8) {
+                std::fprintf(stderr, "Omamp instance lock is held but handoff failed\n");
+                return 1;
             }
+            QThread::msleep(150);
         }
     }
 

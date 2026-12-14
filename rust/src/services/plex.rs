@@ -7,29 +7,116 @@ use crate::model::{BrowseCard, ServiceConfig, ServiceKind, Track};
 const PRODUCT: &str = "Omamp";
 const VERSION: &str = "0.1.0";
 
+#[cfg(test)]
+mod credential_regression {
+    use super::*;
+    #[test]
+    fn public_track_has_no_private_locations() {
+        let item = json!({"ratingKey":"7","thumb":"/cover"});
+        let track = map_track(&item).unwrap();
+        assert!(track.stream_ref.is_empty() && track.art_url.is_empty());
+        assert_eq!(track.service_track_id, "7");
+    }
+    #[test]
+    fn http_requires_explicit_scheme() {
+        assert_eq!(clean_base("music.test:8080").unwrap(), "https://music.test:8080");
+        assert_eq!(clean_base("http://music.test:8080").unwrap(), "http://music.test:8080");
+    }
+
+    #[test]
+    fn discovery_normalizes_https_and_never_downgrades_to_http() {
+        use std::net::TcpListener;
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        http_listener.set_nonblocking(true).unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+
+        let resources = vec![
+            json!({
+                "name": "NotAServer",
+                "provides": "client,pubsub-server",
+                "accessToken": "wrong-token",
+                "connections": [
+                    {"uri": "https://client.plex.test:32400", "local": true, "relay": false}
+                ]
+            }),
+            json!({
+                "name": "HomePlex",
+                "provides": "server",
+                "accessToken": "synthetic-server-token",
+                "connections": [
+                    {"uri": format!("http://{http_addr}"), "local": true, "relay": false},
+                    {"uri": format!("HTTP://{http_addr}"), "local": true, "relay": false},
+                    {"uri": format!("{http_addr}"), "local": true, "relay": false},
+                    {"uri": "ftp://plex.test:32400", "local": true, "relay": false},
+                    {"uri": "https://user:fixture@plex.test:32400", "local": true, "relay": false},
+                    {"uri": "https://plex.test:32400\\bad", "local": true, "relay": false},
+                    {"uri": "https://plex.test:32400\r\n", "local": true, "relay": false},
+                    {"uri": "https://.", "local": true, "relay": false},
+                    {"uri": "https://", "local": true, "relay": false},
+                ]
+            }),
+        ];
+
+        // Even with a live plain-HTTP socket, automatic discovery must reject all non-HTTPS/unsafe URIs
+        // and never send a single request over HTTP.
+        let err = discover_from_resources(&resources, "synthetic-account-token", "", "omamp-test")
+            .unwrap_err();
+        assert!(err.contains("no reachable"));
+        assert!(
+            http_listener.accept().is_err(),
+            "automatic discovery must never connect to an http:// endpoint"
+        );
+
+        // Valid HTTPS discovery URIs are normalized (scheme/host case, /web suffix, query, fragment, slash)
+        // and probed in local -> remote -> relay priority order.
+        let https_resources = vec![json!({
+            "name": "NormalizedPlex",
+            "provides": "server,controller",
+            "accessToken": "synthetic-server-token",
+            "connections": [
+                {"uri": "https://relay.plex.test:32400/", "local": false, "relay": true},
+                {"uri": "HTTPS://Remote.Plex.Test:32400/plex/web/index.html?ignore=1#frag", "local": false, "relay": false},
+                {"uri": "HTTPS://Local.Plex.Test:32400/?ignore=1#frag", "local": true, "relay": false},
+                {"uri": "http://insecure.plex.test:32400", "local": true, "relay": false},
+            ]
+        })];
+        let mut probed = Vec::new();
+        let resolved = discover_from_resources_with(
+            &https_resources,
+            "synthetic-account-token",
+            "",
+            |uri, tok| {
+                probed.push((uri.to_string(), tok.to_string()));
+                uri == "https://remote.plex.test:32400/plex"
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            probed,
+            vec![
+                ("https://local.plex.test:32400".to_string(), "synthetic-server-token".to_string()),
+                ("https://remote.plex.test:32400/plex".to_string(), "synthetic-server-token".to_string()),
+            ]
+        );
+        assert_eq!(
+            resolved,
+            (
+                "https://remote.plex.test:32400/plex".to_string(),
+                "synthetic-server-token".to_string(),
+                "NormalizedPlex".to_string(),
+            )
+        );
+    }
+}
+
 fn clean_base(url: &str) -> Result<String, String> {
-    let mut s = url.trim().to_string();
-    if s.is_empty() {
-        return Err("Plex server URL is required (e.g. http://192.168.1.101:32400)".into());
-    }
-    if let Some((before_hash, _)) = s.split_once('#') {
-        s = before_hash.to_string();
-    }
-    if let Some((before_q, _)) = s.split_once('?') {
-        s = before_q.to_string();
-    }
-    if !s.starts_with("http://") && !s.starts_with("https://") {
-        s = format!("http://{s}");
-    }
-    let lower = s.to_ascii_lowercase();
-    if let Some(pos) = lower.find("/web") {
-        s.truncate(pos);
-    }
-    Ok(s.trim_end_matches('/').to_string())
+    super::provider_base(url, ServiceKind::Plex)
 }
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout(Duration::from_secs(12))
         .build()
 }
@@ -119,11 +206,22 @@ pub fn discover_server(
     .call()
     .map_err(|e| format_ureq_err("Plex server discovery failed", e))?;
     let resources: Vec<Value> = resp.into_json().map_err(|e| e.to_string())?;
+    discover_from_resources(&resources, account_token, preferred_url, client_id)
+}
 
+fn discover_from_resources(resources: &[Value], account_token: &str, preferred_url: &str, client_id: &str) -> Result<(String, String, String), String> {
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(4)).build();
+    discover_from_resources_with(resources, account_token, preferred_url, |uri, tok| {
+        apply_plex_headers(agent.get(&format!("{uri}/library/sections")), tok, client_id)
+            .call().is_ok_and(|response| (200..300).contains(&response.status()))
+    })
+}
+
+fn discover_from_resources_with(resources: &[Value], account_token: &str, preferred_url: &str, mut probe: impl FnMut(&str, &str) -> bool) -> Result<(String, String, String), String> {
     let mut candidates: Vec<(String, String, String)> = Vec::new();
-    for res in &resources {
+    for res in resources {
         let provides = res["provides"].as_str().unwrap_or("");
-        if !provides.contains("server") {
+        if !provides.split(',').any(|kind| kind.trim() == "server") {
             continue;
         }
         let srv_token = res["accessToken"]
@@ -153,9 +251,9 @@ pub fn discover_server(
                 }
             });
             for c in sorted {
-                if let Some(uri) = c["uri"].as_str() {
+                if let Some(uri) = c["uri"].as_str().filter(|u| u.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) && !u.chars().any(char::is_control)).and_then(|u| clean_base(u).ok()) {
                     candidates.push((
-                        uri.trim_end_matches('/').to_string(),
+                        uri,
                         srv_token.clone(),
                         name.clone(),
                     ));
@@ -164,17 +262,8 @@ pub fn discover_server(
         }
     }
 
-    let probe_agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(4))
-        .build();
     for (uri, tok, name) in candidates {
-        let test = apply_plex_headers(
-            probe_agent.get(&format!("{uri}/library/sections")),
-            &tok,
-            client_id,
-        )
-        .call();
-        if test.is_ok() {
+        if probe(&uri, &tok) {
             return Ok((uri, tok, name));
         }
     }
@@ -275,8 +364,8 @@ pub fn connect(server_url: &str, token: &str) -> Result<ServiceConfig, String> {
 }
 
 pub fn fetch_library(cfg: &ServiceConfig, limit: usize) -> Result<Vec<Track>, String> {
-    let base = cfg.server_url.trim_end_matches('/');
-    let sec = cfg.extra["section_id"].as_str().unwrap_or("1");
+    let base = clean_base(&cfg.server_url)?;
+    let sec = super::browse_id(cfg.extra["section_id"].as_str().unwrap_or("1"))?;
     let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
     let url = format!(
         "{base}/library/sections/{sec}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size={limit}"
@@ -289,15 +378,15 @@ pub fn fetch_library(cfg: &ServiceConfig, limit: usize) -> Result<Vec<Track>, St
         .as_array()
         .cloned()
         .unwrap_or_default();
-    Ok(items.iter().filter_map(|m| map_track(cfg, m)).collect())
+    Ok(items.iter().filter_map(|m| map_track(m)).collect())
 }
 
 pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Track>, String> {
     if query.trim().is_empty() {
         return fetch_library(cfg, limit);
     }
-    let base = cfg.server_url.trim_end_matches('/');
-    let sec = cfg.extra["section_id"].as_str().unwrap_or("1");
+    let base = clean_base(&cfg.server_url)?;
+    let sec = super::browse_id(cfg.extra["section_id"].as_str().unwrap_or("1"))?;
     let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
     let url = format!(
         "{base}/library/sections/{sec}/search?type=10&query={}&X-Plex-Container-Start=0&X-Plex-Container-Size={limit}",
@@ -311,7 +400,7 @@ pub fn search(cfg: &ServiceConfig, query: &str, limit: usize) -> Result<Vec<Trac
         .as_array()
         .cloned()
         .unwrap_or_default();
-    Ok(items.iter().filter_map(|m| map_track(cfg, m)).collect())
+    Ok(items.iter().filter_map(|m| map_track(m)).collect())
 }
 
 pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<BrowseCard> {
@@ -319,7 +408,7 @@ pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<B
     if q.is_empty() {
         return Vec::new();
     }
-    let base = cfg.server_url.trim_end_matches('/');
+    let Ok(base) = clean_base(&cfg.server_url) else { return Vec::new(); };
     let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
     let url = format!("{base}/playlists/all?playlistType=audio");
     let Ok(resp) = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id).call() else {
@@ -332,8 +421,6 @@ pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<B
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let tok = urlencoding::encode(&cfg.token);
-
     let mut out = Vec::new();
     for m in items {
         if out.len() >= limit {
@@ -352,11 +439,7 @@ pub fn search_playlists(cfg: &ServiceConfig, query: &str, limit: usize) -> Vec<B
         } else {
             format!("{count} tracks")
         };
-        let art_url = m["composite"]
-            .as_str()
-            .or_else(|| m["thumb"].as_str())
-            .map(|t| format!("{base}{t}?X-Plex-Token={tok}"))
-            .unwrap_or_default();
+        let art_url = String::new();
         out.push(BrowseCard {
             kind: "playlist".to_string(),
             service: "plex".to_string(),
@@ -373,7 +456,8 @@ pub fn browse_playlist(
     cfg: &ServiceConfig,
     rating_key: &str,
 ) -> Result<(String, String, String, Vec<Track>), String> {
-    let base = cfg.server_url.trim_end_matches('/');
+    let base = clean_base(&cfg.server_url)?;
+    let rating_key = super::browse_id(rating_key)?;
     let client_id = cfg.extra["client_id"].as_str().unwrap_or("omamp");
     let url = format!("{base}/playlists/{rating_key}/items");
     let resp = apply_plex_headers(http_agent().get(&url), &cfg.token, client_id)
@@ -382,19 +466,14 @@ pub fn browse_playlist(
     let body: Value = resp.into_json().map_err(|e| e.to_string())?;
     let mc = &body["MediaContainer"];
     let title = mc["title"].as_str().unwrap_or("Playlist").to_string();
-    let tok = urlencoding::encode(&cfg.token);
-    let art_url = mc["composite"]
-        .as_str()
-        .or_else(|| mc["thumb"].as_str())
-        .map(|t| format!("{base}{t}?X-Plex-Token={tok}"))
-        .unwrap_or_default();
+    let art_url = String::new();
     let items = mc["Metadata"].as_array().cloned().unwrap_or_default();
-    let tracks: Vec<Track> = items.iter().filter_map(|m| map_track(cfg, m)).collect();
+    let tracks: Vec<Track> = items.iter().filter_map(|m| map_track(m)).collect();
     let subtitle = format!("{} tracks", tracks.len());
     Ok((title, subtitle, art_url, tracks))
 }
 
-fn map_track(cfg: &ServiceConfig, m: &Value) -> Option<Track> {
+fn map_track(m: &Value) -> Option<Track> {
     let rating_key = m["ratingKey"].as_str()?.to_string();
     let title = m["title"].as_str().unwrap_or("Untitled").to_string();
     let artist = m["originalTitle"]
@@ -408,10 +487,6 @@ fn map_track(cfg: &ServiceConfig, m: &Value) -> Option<Track> {
     let year = m["year"].as_u64().map(|y| y as u32);
 
     let media = m["Media"].as_array().and_then(|a| a.first());
-    let part_key = media
-        .and_then(|md| md["Part"].as_array())
-        .and_then(|p| p.first())
-        .and_then(|p| p["key"].as_str());
     let bitrate_kbps = media
         .and_then(|md| md["bitrate"].as_u64())
         .map(|b| b as u32);
@@ -419,16 +494,6 @@ fn map_track(cfg: &ServiceConfig, m: &Value) -> Option<Track> {
         .and_then(|md| md["audioCodec"].as_str())
         .unwrap_or("STREAM")
         .to_ascii_uppercase();
-
-    let base = cfg.server_url.trim_end_matches('/');
-    let tok = urlencoding::encode(&cfg.token);
-    let thumb = m["thumb"].as_str().or_else(|| m["parentThumb"].as_str());
-    let art_url = thumb
-        .map(|t| format!("{base}{t}?X-Plex-Token={tok}"))
-        .unwrap_or_default();
-    let stream_ref = part_key
-        .map(|k| format!("{base}{k}?X-Plex-Token={tok}"))
-        .unwrap_or_else(|| format!("{base}/library/metadata/{rating_key}?X-Plex-Token={tok}"));
 
     Some(Track {
         id: Track::make_id(ServiceKind::Plex, &rating_key),
@@ -440,8 +505,8 @@ fn map_track(cfg: &ServiceConfig, m: &Value) -> Option<Track> {
         duration_ms,
         track_number,
         year,
-        art_url,
-        stream_ref,
+        art_url: String::new(),
+        stream_ref: String::new(),
         bitrate_kbps,
         sample_rate_hz: None,
         format,

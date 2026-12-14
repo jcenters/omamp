@@ -15,6 +15,40 @@ pub const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const RING_CAP_SAMPLES: usize = (SAMPLE_RATE as usize) * CHANNELS * 2; // 2 seconds stereo buffer
 
+static PRIVATE_INPUTS: AtomicU64 = AtomicU64::new(0);
+struct PrivateInputSlot<'a>(&'a AtomicU64);
+impl Drop for PrivateInputSlot<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+}
+
+fn reserve_private_input(count: &AtomicU64, start_ms: u64) -> Result<PrivateInputSlot<'_>, String> {
+    // Private inputs are non-seekable pipes; never silently download hours of audio to seek.
+    if start_ms > 300_000 {
+        return Err("This server stream supports seeking only within the first five minutes".into());
+    }
+    count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 2).then_some(n + 1))
+        .map_err(|_| "Previous server streams are still closing; try again shortly".to_string())?;
+    Ok(PrivateInputSlot(count))
+}
+
+#[cfg(test)]
+mod private_input_tests {
+    use super::*;
+
+    #[test]
+    fn stalled_inputs_have_a_hard_limit_and_release_slots() {
+        let count = AtomicU64::new(0);
+        let first = reserve_private_input(&count, 0).unwrap();
+        let second = reserve_private_input(&count, 300_000).unwrap();
+        assert!(reserve_private_input(&count, 0).is_err());
+        drop(first);
+        assert!(reserve_private_input(&count, 300_001).is_err());
+        assert!(reserve_private_input(&count, 0).is_ok());
+        drop(second);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+}
+
 struct SharedAudio {
     ring: VecDeque<f32>,
     eof: bool,
@@ -188,7 +222,15 @@ impl AudioEngine {
 
     /// Plays a local path, direct HTTP(S) URL, or `ytdlp://<target>` (piped through yt-dlp
     /// into ffmpeg so YouTube Music / SoundCloud streams never hit 403 Forbidden).
-    pub fn play_source(&self, source: String, start_ms: u64) -> Result<(), String> {
+    pub fn play_source(&self, source: crate::services::PlaybackSource, start_ms: u64) -> Result<(), String> {
+        // Open authenticated streams in-process. Neither ffmpeg argv nor public metadata sees credentials.
+        let (source, private_input) = match source {
+            crate::services::PlaybackSource::Public(s) => (s, None),
+            crate::services::PlaybackSource::Provider(cfg, id) => {
+                let slot = reserve_private_input(&PRIVATE_INPUTS, start_ms)?;
+                (String::from("pipe:0"), Some((slot, crate::services::open_private_stream(&cfg, &id)?)))
+            }
+        };
         self.stop_decoder();
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
@@ -265,24 +307,27 @@ impl AudioEngine {
                 .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
             (None, dec)
         } else if let Some((browser_opt, target)) = ytdlp_spec {
-            let mut ytdlp = Command::new("yt-dlp");
-            ytdlp.args([
-                "-f",
-                "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
-                "--no-warnings",
-                "--no-playlist",
-            ]);
-            if let Some(browser) = browser_opt.filter(|b| !b.is_empty()) {
-                ytdlp.args(["--cookies-from-browser", browser]);
-            }
-            ytdlp
-                .args(["-o", "-", target])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            let mut feeder = ytdlp
-                .spawn()
-                .map_err(|e| format!("Failed to start yt-dlp stream: {e}"))?;
+            let mut feeder = if let Some(browser) = browser_opt.filter(|b| !b.trim().is_empty()) {
+                crate::services::ytm::spawn_scoped_stream(browser, target)?
+            } else {
+                Command::new("yt-dlp")
+                    .args([
+                        "--ignore-config",
+                        "--no-cache-dir",
+                        "-f",
+                        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
+                        "--no-warnings",
+                        "--no-playlist",
+                        "-o",
+                        "-",
+                        target,
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("Failed to start yt-dlp stream: {e}"))?
+            };
             let pipe_out = feeder
                 .stdout
                 .take()
@@ -339,7 +384,7 @@ impl AudioEngine {
                 "-fflags",
                 "nobuffer",
             ]);
-            if start_ms > 0 {
+            if start_ms > 0 && private_input.is_none() {
                 let secs = format!("{:.3}", start_ms as f64 / 1000.0);
                 cmd.args(["-ss", &secs]);
             }
@@ -353,9 +398,12 @@ impl AudioEngine {
                     "3",
                 ]);
             }
+            cmd.args(["-i", &source]);
+            if start_ms > 0 && private_input.is_some() {
+                // A pipe is not seekable; decode and discard up to the requested offset.
+                cmd.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)]);
+            }
             cmd.args([
-                "-i",
-                &source,
                 "-vn",
                 "-f",
                 "f32le",
@@ -367,13 +415,32 @@ impl AudioEngine {
                 "2",
                 "pipe:1",
             ])
-            .stdin(Stdio::null())
+            .stdin(if private_input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-            let dec = cmd
+            let mut dec = cmd
                 .spawn()
                 .map_err(|e| format!("Failed to start ffmpeg decoder: {e}"))?;
+            if let Some((slot, mut body)) = private_input {
+                let mut stdin = dec.stdin.take().expect("piped provider input");
+                let generation = self.generation.clone();
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    let _slot = slot;
+                    let mut buf = [0; 16 * 1024];
+                    while generation.load(Ordering::Acquire) == gen {
+                        match body.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if generation.load(Ordering::Acquire) != gen || stdin.write_all(&buf[..n]).is_err() { break; }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                });
+            }
             (None, dec)
         };
 

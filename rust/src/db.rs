@@ -86,6 +86,10 @@ impl Database {
             [],
         );
 
+        // Old provider tracks contained reusable credentials. Keep IDs and playlist membership.
+        conn.execute("UPDATE tracks SET art_url='', stream_ref=''
+                      WHERE service IN ('plex','jellyfin','navidrome') AND (art_url!='' OR stream_ref!='')", [])
+            .map_err(|e| format!("migrate provider track metadata: {e}"))?;
         Ok(Self { conn })
     }
 
@@ -157,22 +161,17 @@ impl Database {
         Ok(())
     }
 
-    pub fn remove_local_folder(&self, path: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM local_folders WHERE path = ?1", [path])
+    pub fn remove_local_folder(&mut self, path: &str) -> Result<(), String> {
+        if path.is_empty() { return Err("Folder path cannot be empty".into()); }
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM local_folders WHERE path = ?1", [path])
             .map_err(|e| format!("remove folder: {e}"))?;
-        let prefix = if path.ends_with('/') {
-            format!("{path}%")
-        } else {
-            format!("{path}/%")
-        };
-        self.conn
-            .execute(
-                "DELETE FROM tracks WHERE service = 'local' AND (stream_ref = ?1 OR stream_ref LIKE ?2)",
-                params![path, prefix],
-            )
-            .map_err(|e| format!("remove folder tracks: {e}"))?;
-        Ok(())
+        let prefix = format!("{}/", path.trim_end_matches('/'));
+        tx.execute(
+            "DELETE FROM tracks WHERE service = 'local' AND (stream_ref = ?1 OR instr(stream_ref, ?2) = 1)",
+            params![path, prefix],
+        ).map_err(|e| format!("remove folder tracks: {e}"))?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn upsert_tracks(&mut self, tracks: &[Track]) -> Result<(), String> {
@@ -185,6 +184,11 @@ impl Database {
 
     fn upsert_tracks_with_flag(&mut self, tracks: &[Track], in_library: bool) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        Self::upsert_tracks_in(&tx, tracks, in_library)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    fn upsert_tracks_in(tx: &rusqlite::Transaction<'_>, tracks: &[Track], in_library: bool) -> Result<(), String> {
         let now = Self::now_secs();
         let flag: i64 = if in_library { 1 } else { 0 };
         {
@@ -223,8 +227,8 @@ impl Database {
                     t.duration_ms as i64,
                     t.track_number.map(|v| v as i64),
                     t.year.map(|v| v as i64),
-                    t.art_url,
-                    t.stream_ref,
+                    if t.service.uses_private_stream() { "" } else { &t.art_url },
+                    if t.service.uses_private_stream() { "" } else { &t.stream_ref },
                     t.bitrate_kbps.map(|v| v as i64),
                     t.sample_rate_hz.map(|v| v as i64),
                     t.format,
@@ -234,7 +238,7 @@ impl Database {
                 .map_err(|e| e.to_string())?;
             }
         }
-        tx.commit().map_err(|e| e.to_string())
+        Ok(())
     }
 
     pub fn replace_service_tracks(
@@ -243,29 +247,29 @@ impl Database {
         tracks: &[Track],
     ) -> Result<(), String> {
         let keep: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
-        self.upsert_tracks(tracks)?;
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        Self::upsert_tracks_in(&tx, tracks, true)?;
         // Delete stale tracks for this service not in playlists.
         let existing: Vec<String> = {
-            let mut stmt = self
-                .conn
+            let mut stmt = tx
                 .prepare("SELECT id FROM tracks WHERE service = ?1")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([service.as_str()], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
             rows
         };
         for id in existing {
             if !keep.contains(id.as_str()) {
-                let _ = self.conn.execute(
+                tx.execute(
                     "DELETE FROM tracks WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE track_id = ?1)",
                     [id],
-                );
+                ).map_err(|e| e.to_string())?;
             }
         }
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn query_tracks(&self, service: Option<ServiceKind>, search: &str) -> Vec<Track> {
@@ -496,25 +500,26 @@ impl Database {
 
     pub fn replace_playlist_tracks(&mut self, playlist_id: &str, tracks: &[Track]) -> Result<(), String> {
         // Keep playlist tracks out of the global All Music library unless they already live there.
-        self.upsert_playlist_only_tracks(tracks)?;
-        self.conn
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        Self::upsert_tracks_in(&tx, tracks, false)?;
+        tx
             .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [playlist_id])
             .map_err(|e| format!("clear playlist items: {e}"))?;
         for (i, t) in tracks.iter().enumerate() {
-            self.conn
+            tx
                 .execute(
                     "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
                     params![playlist_id, i as i64, t.id],
                 )
                 .map_err(|e| format!("insert playlist item: {e}"))?;
         }
-        self.conn
+        tx
             .execute(
                 "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
                 params![Self::now_secs(), playlist_id],
             )
-            .ok();
-        Ok(())
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn create_playlist(&self, name: &str) -> Result<Playlist, String> {
@@ -587,8 +592,9 @@ impl Database {
         Ok(())
     }
 
-    pub fn remove_from_playlist(&self, playlist_id: &str, position: usize) -> Result<(), String> {
-        self.conn
+    pub fn remove_from_playlist(&mut self, playlist_id: &str, position: usize) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx
             .execute(
                 "DELETE FROM playlist_items WHERE playlist_id = ?1 AND position = ?2",
                 params![playlist_id, position as i64],
@@ -596,29 +602,28 @@ impl Database {
             .map_err(|e| format!("remove playlist item: {e}"))?;
         // Compact positions cleanly.
         let ids: Vec<String> = {
-            let mut stmt = self
-                .conn
+            let mut stmt = tx
                 .prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([playlist_id], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
             rows
         };
-        self.conn
+        tx
             .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [playlist_id])
             .map_err(|e| e.to_string())?;
         for (i, tid) in ids.iter().enumerate() {
-            self.conn
+            tx
                 .execute(
                     "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
                     params![playlist_id, i as i64, tid],
                 )
                 .map_err(|e| e.to_string())?;
         }
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn playlist_tracks(&self, playlist_id: &str) -> Vec<Track> {
@@ -716,6 +721,81 @@ impl Database {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn local(path: &str) -> Track {
+        Track {
+            id: path.into(), service: ServiceKind::Local, service_track_id: path.into(),
+            title: path.into(), artist: String::new(), album: String::new(), duration_ms: 0,
+            track_number: None, year: None, art_url: String::new(), stream_ref: path.into(),
+            bitrate_kbps: None, sample_rate_hz: None, format: String::new(),
+        }
+    }
+
+    #[test]
+    fn folder_removal_is_literal_and_atomic() {
+        let mut db = Database::open(Path::new(":memory:")).unwrap();
+        let folder = "/Music/a_%";
+        db.add_local_folder(folder).unwrap();
+        let pl = db.create_playlist("test").unwrap();
+        let paths = ["/Music/a_%/1", "/Music/aXY/2", "/music/a_%/3", "/Music/a_%x/4"];
+        for path in paths { db.add_track_to_playlist(&pl.id, &local(path)).unwrap(); }
+        db.conn.execute_batch("CREATE TRIGGER stop BEFORE DELETE ON tracks BEGIN SELECT RAISE(ABORT,'stop'); END").unwrap();
+        assert!(db.remove_local_folder(folder).is_err());
+        assert_eq!(db.list_local_folders(), [folder]);
+        db.conn.execute_batch("DROP TRIGGER stop").unwrap();
+        db.remove_local_folder(folder).unwrap();
+        let remaining: Vec<_> = db.playlist_tracks(&pl.id).into_iter().map(|t| t.id).collect();
+        assert_eq!(remaining, paths[1..]);
+    }
+
+    #[test]
+    fn interrupted_playlist_rewrites_preserve_entries_and_metadata() {
+        for replace in [true, false] {
+            let mut db = Database::open(Path::new(":memory:")).unwrap();
+            let pl = db.create_playlist("fixture").unwrap();
+            let original = [local("a"), local("b"), local("a")];
+            db.replace_playlist_tracks(&pl.id, &original).unwrap();
+            db.conn.execute_batch("CREATE TRIGGER stop BEFORE INSERT ON playlist_items WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT,'stop'); END").unwrap();
+            let result = if replace {
+                let mut changed = local("a");
+                changed.title = "changed".into();
+                db.replace_playlist_tracks(&pl.id, &[changed, local("new")])
+            } else { db.remove_from_playlist(&pl.id, 0) };
+            assert!(result.is_err());
+            let titles: Vec<_> = db.playlist_tracks(&pl.id).into_iter().map(|t| t.title).collect();
+            assert_eq!(titles, ["a", "b", "a"]);
+        }
+    }
+
+    #[test]
+    fn credential_regression_legacy_provider_rows() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("migration.sqlite");
+        let db = Database::open(&path).unwrap();
+        for service in ["plex", "jellyfin", "navidrome", "local"] {
+            db.conn.execute("INSERT INTO tracks(id, service, service_track_id, title, artist, album, duration_ms, art_url, stream_ref, format, updated_at, in_library) VALUES (?1,?1,'7','fixture','','',0,'fixture-art','fixture-stream','',0,0)", [service]).unwrap();
+        }
+        let pl = db.create_playlist("fixture").unwrap();
+        db.conn.execute("INSERT INTO playlist_items VALUES (?1,0,'plex')", [&pl.id]).unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.playlist_tracks(&pl.id)[0].service_track_id, "7");
+        let clean: i64 = db.conn.query_row("SELECT count(*) FROM tracks WHERE service!='local' AND stream_ref='' AND art_url='' AND in_library=0", [], |r| r.get(0)).unwrap();
+        assert_eq!(clean, 3);
+        let preserved: String = db.conn.query_row("SELECT stream_ref FROM tracks WHERE service='local'", [], |r| r.get(0)).unwrap();
+        assert_eq!(preserved, "fixture-stream");
+    }
+
+    #[test]
+    fn failed_service_prune_rolls_back_snapshot() {
+        let mut db = Database::open(Path::new(":memory:")).unwrap();
+        db.upsert_tracks(&[local("previous")]).unwrap();
+        db.conn.execute_batch("CREATE TRIGGER stop BEFORE DELETE ON tracks BEGIN SELECT RAISE(ABORT,'stop'); END").unwrap();
+        assert!(db.replace_service_tracks(ServiceKind::Local, &[local("next")]).is_err());
+        let stored = db.query_tracks(Some(ServiceKind::Local), "");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "previous");
+    }
 
     #[test]
     fn mixed_playlist_persists_across_services() {
