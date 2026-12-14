@@ -12,8 +12,9 @@
 
 // Native GPU interactive light-synth visualizer ("Balam", the Mayan name for Jaguar).
 // Renders a 384x240 16-bit chroma-intensity framebuffer across 10 banks x 9 effects
-// (Banks 1-9 plus Secret Bank 10), with affine feedback trails, symmetry, plasma,
-// particles, 3D starfield, polygons, spectrum layers, inertial XY steering, and A/B/C ADSR.
+// (Banks 1-9 plus Secret Bank 10), with 5 phosphor-blur Digital Video Feedback modes,
+// LFO oscillator modulation, beat-transient triggers, rotational spiral symmetry,
+// 3D wireframes/grids, plasma, particles, Lissajous waves, arcs, and gamepad ADSR/XY.
 class BalamDisplay : public QQuickItem {
     Q_OBJECT
 
@@ -146,8 +147,10 @@ private:
     void initStarsAndParticles();
 
     void plotPixel(int x, int y, uint8_t chroma, uint8_t intensity);
-    void plotSymmetric(float x, float y, uint8_t chroma, uint8_t intensity, int symMode, int rotOrder, int pixRadius);
-    void drawLine(float x0, float y0, float x1, float y1, uint8_t chroma, uint8_t intensity, int symMode, int rotOrder);
+    void plotSymmetric(float x, float y, uint8_t chroma, uint8_t intensity,
+                       int symMode, int rotOrder, int pixRadius, bool spiralScale = false);
+    void drawLine(float x0, float y0, float x1, float y1, uint8_t chroma, uint8_t intensity,
+                  int symMode, int rotOrder, bool spiralScale = false);
 
     void renderFeedback(int subIdx, float dt, float bass, float mid, float energy);
     void renderRing(int subIdx, float bass, float mid, float high, float energy);
@@ -155,9 +158,12 @@ private:
     void renderSpectrum(int subIdx, float energy);
     void renderPlasma(int subIdx, float mid, float high, float energy);
     void renderParticles(int subIdx, float dt, float bass, float energy);
-    void renderPolygon(int subIdx, float bass, float mid, float energy);
+    void renderPolygon3D(int subIdx, float bass, float mid, float energy);
     void renderWaveSurface(int subIdx, float bass, float mid, float energy);
     void renderEmblem(int subIdx, float bass, float energy);
+    void renderSpiralWeb(int subIdx, float bass, float mid, float energy);
+    void renderGrid3D(int subIdx, float bass, float mid, float energy);
+    void renderArcs(int subIdx, float bass, float high, float energy);
 
     void convertToRgba();
     int effectiveSymmetry(int presetSym, int presetOrder, int &outOrder) const;
@@ -176,6 +182,10 @@ private:
     std::array<float, 32> m_smoothSpec{};
     double m_levelLeft = 0.0;
     double m_levelRight = 0.0;
+
+    // Beat transient detector (drives VLM-style _mtrig bursts)
+    float m_prevBass = 0.0f;
+    float m_beatEnv = 0.0f;
 
     // Raw controller inputs
     double m_padX = 0.0;
